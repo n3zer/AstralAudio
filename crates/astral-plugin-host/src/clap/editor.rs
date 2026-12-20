@@ -38,7 +38,10 @@ impl HostGuiImpl for Host {
             .fetch_max(if destroyed { 2 } else { 1 }, Ordering::Release);
     }
 }
-pub(super) fn run(instance: &mut PluginInstance<Host>) -> Result<(), ClapError> {
+pub(super) fn run(
+    instance: &mut PluginInstance<Host>,
+    mut service: impl FnMut(&mut PluginInstance<Host>) -> bool,
+) -> Result<(), ClapError> {
     let handle = instance.plugin_handle();
     let gui = handle
         .get_extension::<PluginGui>()
@@ -78,7 +81,13 @@ pub(super) fn run(instance: &mut PluginInstance<Host>) -> Result<(), ClapError> 
             p.show();
         }
         gui.show(&handle).map_err(|_| ClapError::Editor)?;
-        while parent.as_ref().is_none_or(window::Window::open) && window::pump() {
+        while parent.as_ref().is_none_or(window::Window::open) && window::pump(10) {
+            if !service(instance) {
+                break;
+            }
+            if instance.access_shared_handler(|h| h.flush.swap(false, Ordering::Acquire)) {
+                flush_inactive(instance);
+            }
             let (closed, size, callback) = instance.access_shared_handler(|h| {
                 (
                     h.gui.closed.load(Ordering::Acquire),
@@ -110,9 +119,22 @@ pub(super) fn run(instance: &mut PluginInstance<Host>) -> Result<(), ClapError> 
         let _ = gui.hide(&handle);
     }
     gui.destroy(&handle);
-    // In the headless smoke flow there is no audio block to commit GUI edits.
-    if !destroyed
-        && let Some(mut inactive) = instance.inactive_plugin_handle()
+    if !destroyed && instance.inactive_plugin_handle().is_some() {
+        flush_inactive(instance);
+    } else if instance.inactive_plugin_handle().is_none() {
+        // Bound the wait if the device stops concurrently. Only the control thread waits.
+        let pending = instance.access_shared_handler(|h| Arc::clone(&h.snapshot));
+        pending.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        while pending.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    result
+}
+
+fn flush_inactive(instance: &mut PluginInstance<Host>) {
+    if let Some(mut inactive) = instance.inactive_plugin_handle()
         && let Some(params) = inactive.get_extension::<PluginParams>()
     {
         params.flush(
@@ -121,5 +143,4 @@ pub(super) fn run(instance: &mut PluginInstance<Host>) -> Result<(), ClapError> 
             &mut OutputEvents::void(),
         );
     }
-    result
 }

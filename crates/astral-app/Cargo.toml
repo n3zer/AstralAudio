@@ -8,4 +8,10 @@ astral-engine.workspace = true
 astral-io.workspace = true
 astral-plugin-host.workspace = true
 ctrlc = "3.4"
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+rfd = "0.15"
+
+[build-dependencies]
+tauri-build = "2"

@@ -21,9 +21,9 @@ pub mod scan;
 mod vst3;
 #[cfg(windows)]
 mod window;
-pub use clap::{ClapError, ClapPlugin};
+pub use clap::{ClapEditor, ClapError, ClapPlugin};
 pub use scan::{PluginInfo, scan_plugins};
-pub use vst3::{Vst3Error, Vst3Plugin, Vst3State};
+pub use vst3::{Vst3Editor, Vst3Error, Vst3Plugin, Vst3State};
 
 pub struct ClapLoader;
 impl PluginLoader for ClapLoader {

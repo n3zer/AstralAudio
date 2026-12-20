@@ -118,3 +118,39 @@ fn invalid_inputs_are_rejected() -> Result<(), ChainError> {
     );
     Ok(())
 }
+
+#[test]
+fn retained_slot_pumps_when_dry_and_resumes_after_stream_stop() -> Result<(), ChainError> {
+    struct Counter(u32);
+    impl AudioPlugin for Counter {
+        fn prepare(&mut self, _: u32, _: usize) {}
+        fn latency_samples(&self) -> usize {
+            0
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+            self.0 += 1;
+            l.fill(self.0 as f32);
+            r.fill(self.0 as f32);
+        }
+    }
+    let slot = FxSlot::new(Counter(0));
+    let controls = Arc::clone(&slot.controls);
+    controls.set_keep_active(true);
+    controls.set_bypass(true);
+    let mut chain = FxChain::new(vec![slot], 48000, 4)?;
+    let mut l = [0.25; 4];
+    let mut r = [-0.5; 4];
+    chain.process(&mut l, &mut r)?;
+    assert_eq!((l, r), ([0.25; 4], [-0.5; 4]));
+    drop(chain);
+    let slot = controls.resume().ok_or(ChainError::Shared)?;
+    controls.set_bypass(false);
+    let mut chain = FxChain::new(vec![slot], 48000, 4)?;
+    controls.set_keep_active(false);
+    chain.process(&mut l, &mut r)?;
+    assert_eq!((l, r), ([2.; 4], [2.; 4]));
+    drop(chain);
+    assert!(controls.resume().is_none());
+    Ok(())
+}

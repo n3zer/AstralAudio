@@ -3,7 +3,10 @@ use astral_engine::AudioPlugin;
 use clack_extensions::{
     audio_ports::{AudioPortInfoBuffer, PluginAudioPorts},
     latency::PluginLatency,
-    params::{ParamInfoBuffer, PluginParams},
+    params::{
+        HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags,
+        ParamInfoBuffer, ParamRescanFlags, PluginParams,
+    },
 };
 use clack_host::prelude::*;
 use clap_sys::audio_buffer::clap_audio_buffer;
@@ -50,14 +53,31 @@ struct Host {
     #[cfg(windows)]
     gui: editor::Requests,
     callback: AtomicBool,
+    flush: AtomicBool,
+    snapshot: Arc<AtomicBool>,
+}
+struct Main;
+impl MainThreadHandler<'_> for Main {}
+impl HostParamsImplMainThread for Main {
+    // The native GUI owns parameter metadata. No host automation lanes to clear.
+    fn rescan(&self, _: ParamRescanFlags) {}
+    fn clear(&self, _: ClapId, _: ParamClearFlags) {}
+}
+impl HostParamsImplShared for Host {
+    fn request_flush(&self) {
+        // Active instances consume GUI events in process. Only inactive
+        // instances need a separate main-thread flush.
+        self.flush.store(true, Ordering::Release);
+    }
 }
 impl HostHandlers for Host {
-    #[cfg(windows)]
     fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Self) {
+        builder.register::<HostParams>();
+        #[cfg(windows)]
         builder.register::<clack_extensions::gui::HostGui>();
     }
     type Shared<'a> = Self;
-    type MainThread<'a> = ();
+    type MainThread<'a> = Main;
     type AudioProcessor<'a> = ();
 }
 impl SharedHandler<'_> for Host {
@@ -150,7 +170,28 @@ enum Command {
     ),
     Retire(Exclusive),
     Control(ControlJob),
+    #[cfg(windows)]
+    Editor(Sender<Result<(), ClapError>>),
     Close,
+}
+
+impl Command {
+    // The modal GUI must also service activation when Monitor changes.
+    fn run(self, instance: &mut PluginInstance<Host>) -> bool {
+        match self {
+            Self::Prepare(config, reply) => {
+                let _ = reply.send(activate(instance, config));
+            }
+            Self::Retire(processor) => instance.deactivate(processor.0.stop_processing()),
+            Self::Control(job) => job(instance),
+            #[cfg(windows)]
+            Self::Editor(reply) => {
+                let _ = reply.send(Err(ClapError::Editor));
+            }
+            Self::Close => return false,
+        }
+        true
+    }
 }
 
 fn initialize(
@@ -165,7 +206,7 @@ fn initialize(
     let id = CString::new(info.id.as_bytes()).map_err(|_| ClapError::Missing)?;
     let host = HostInfo::new("AstralAudio", "AstralAudio", "", env!("CARGO_PKG_VERSION"))
         .map_err(|e| ClapError::Load(e.to_string()))?;
-    let instance = PluginInstance::<Host>::new(|_| Host::default(), |_| (), &entry, &id, &host)
+    let instance = PluginInstance::<Host>::new(|_| Host::default(), |_| Main, &entry, &id, &host)
         .map_err(|e| ClapError::Load(e.to_string()))?;
     Ok((instance, info))
 }
@@ -176,6 +217,7 @@ pub struct ClapPlugin {
     parameters: Vec<Parameter>,
     commands: Sender<Command>,
     worker: Option<JoinHandle<()>>,
+    snapshot: Arc<AtomicBool>,
     active: Option<Activation>,
     config: (u32, usize),
     scratch: [Vec<f32>; 2],
@@ -199,8 +241,9 @@ impl ClapPlugin {
                     return;
                 }
             };
+            let snapshot = instance.access_shared_handler(|h| Arc::clone(&h.snapshot));
             if ready
-                .send(Ok((info, parameters(instance.plugin_handle()))))
+                .send(Ok((info, parameters(instance.plugin_handle()), snapshot)))
                 .is_err()
             {
                 return;
@@ -216,30 +259,56 @@ impl ClapPlugin {
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                match command {
-                    Command::Prepare(config, reply) => {
-                        let _ = reply.send(activate(&mut instance, config));
+                #[cfg(windows)]
+                if let Command::Editor(reply) = command {
+                    let mut running = true;
+                    let result = editor::run(&mut instance, |instance| {
+                        if let Ok(cmd) = rx.try_recv() {
+                            running = cmd.run(instance);
+                        }
+                        running
+                    });
+                    let _ = reply.send(result);
+                    if !running {
+                        break;
                     }
-                    Command::Retire(processor) => {
-                        instance.deactivate(processor.0.stop_processing())
-                    }
-                    Command::Control(job) => job(&mut instance),
-                    Command::Close => break,
+                    continue;
+                }
+                if !command.run(&mut instance) {
+                    break;
                 }
             }
         })?;
-        let (info, parameters) = loaded.recv().map_err(|_| ClapError::Disconnected)??;
+        let (info, parameters, snapshot) = loaded.recv().map_err(|_| ClapError::Disconnected)??;
         Ok(Self {
             info,
             parameters,
             commands,
             worker: Some(worker),
+            snapshot,
             active: None,
             config: (0, 0),
             scratch: [Vec::new(), Vec::new()],
             failed: Arc::default(),
         })
     }
+    pub fn editor(&self) -> ClapEditor {
+        ClapEditor {
+            commands: self.commands.clone(),
+        }
+    }
+    pub fn open_editor(&mut self) -> Result<(), ClapError> {
+        self.editor().open_editor()
+    }
+    pub fn get_state(&mut self) -> Result<Vec<u8>, ClapError> {
+        self.editor().get_state()
+    }
+}
+#[derive(Clone)]
+pub struct ClapEditor {
+    commands: Sender<Command>,
+}
+impl ClapEditor {
     fn control<T: Send + 'static>(
         &mut self,
         job: impl FnOnce(&mut PluginInstance<Host>) -> Result<T, ClapError> + Send + 'static,
@@ -255,7 +324,13 @@ impl ClapPlugin {
     /// Runs on the instance main thread until the editor closes.
     pub fn open_editor(&mut self) -> Result<(), ClapError> {
         #[cfg(windows)]
-        return self.control(editor::run);
+        {
+            let (tx, rx) = mpsc::channel();
+            self.commands
+                .send(Command::Editor(tx))
+                .map_err(|_| ClapError::Disconnected)?;
+            rx.recv().map_err(|_| ClapError::Disconnected)?
+        }
         #[cfg(not(windows))]
         Err(ClapError::Editor)
     }
@@ -271,9 +346,11 @@ impl ClapPlugin {
             Ok(bytes)
         })
     }
+}
+impl ClapPlugin {
     pub fn set_state(&mut self, data: &[u8]) -> Result<(), ClapError> {
         let bytes = data.to_vec();
-        self.control(move |i| {
+        self.editor().control(move |i| {
             let handle = i.plugin_handle();
             let ext = handle
                 .get_extension::<clack_extensions::state::PluginState>()
@@ -340,6 +417,9 @@ impl Drop for ClapPlugin {
 }
 
 impl AudioPlugin for ClapPlugin {
+    fn suspend(&mut self) {
+        self.retire();
+    }
     fn prepare(&mut self, rate: u32, max: usize) {
         let _ = self.try_prepare(rate, max);
     }
@@ -360,6 +440,8 @@ impl AudioPlugin for ClapPlugin {
             return;
         }
 
+        // Acknowledge only after a whole block that began after GUI teardown.
+        let snapshot = self.snapshot.load(Ordering::Acquire);
         let ok = with_stereo_buffers(
             left,
             right,
@@ -380,6 +462,9 @@ impl AudioPlugin for ClapPlugin {
                     .is_ok()
             },
         );
+        if snapshot {
+            self.snapshot.store(false, Ordering::Release);
+        }
         if !ok {
             // No associated data is published with this diagnostic.
             self.failed.store(true, Ordering::Relaxed);

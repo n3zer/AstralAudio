@@ -1,5 +1,5 @@
 use astral_plugin_host::{
-    ClapError, ClapPlugin, PluginFormat, Vst3Plugin,
+    ClapEditor, ClapError, ClapPlugin, PluginFormat, Vst3Editor, Vst3Plugin, Vst3State,
     preset::{ChainPreset, PresetSlot},
 };
 use std::path::PathBuf;
@@ -81,11 +81,44 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
     }
     Ok(())
 }
+#[derive(Clone)]
+pub enum Editor {
+    Vst3(Vst3Editor),
+    Clap(ClapEditor),
+}
+impl Editor {
+    pub fn run(self, slot: &mut PresetSlot, rate: u32, max: usize) -> crate::console::Result {
+        match self {
+            Self::Vst3(editor) => {
+                let initial = slot
+                    .component_state
+                    .take()
+                    .map(|component_state| Vst3State {
+                        component_state,
+                        controller_state: slot.controller_state.take(),
+                    });
+                let data = editor.run(initial, rate, max)?;
+                slot.component_state = Some(data.component_state);
+                slot.controller_state = data.controller_state;
+            }
+            Self::Clap(mut editor) => {
+                editor.open_editor()?;
+                slot.state = match editor.get_state() {
+                    Ok(data) => Some(data),
+                    Err(ClapError::NoState) => None,
+                    Err(err) => return Err(err.into()),
+                };
+            }
+        }
+        Ok(())
+    }
+}
+type Loaded = (Box<dyn astral_engine::AudioPlugin>, Editor);
 pub fn instantiate(
     slot: &mut PresetSlot,
     show: bool,
     capture: bool,
-) -> Result<Box<dyn astral_engine::AudioPlugin>, Box<dyn std::error::Error>> {
+) -> Result<Loaded, Box<dyn std::error::Error>> {
     let id = (!slot.id.is_empty()).then_some(slot.id.as_str());
     match slot.format {
         PluginFormat::Vst3 => {
@@ -103,7 +136,8 @@ pub fn instantiate(
                 slot.component_state = Some(data.component_state);
                 slot.controller_state = data.controller_state;
             }
-            Ok(Box::new(p))
+            let editor = Editor::Vst3(p.editor());
+            Ok((Box::new(p), editor))
         }
         PluginFormat::Clap => {
             let mut p = ClapPlugin::load(&slot.path, id)?;
@@ -125,7 +159,8 @@ pub fn instantiate(
                     Err(e) => return Err(e.into()),
                 };
             }
-            Ok(Box::new(p))
+            let editor = Editor::Clap(p.editor());
+            Ok((Box::new(p), editor))
         }
     }
 }

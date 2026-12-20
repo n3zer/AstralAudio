@@ -1,4 +1,4 @@
-use crate::chain::instantiate;
+use crate::chain::{Editor, instantiate};
 use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
 use astral_io::live::{LiveError, LiveStream};
 use astral_plugin_host::{PluginInfo, preset::*};
@@ -119,9 +119,11 @@ fn send_handles(session: &SessionPreset, routes: &[Route]) -> HashMap<(u32, u32)
 }
 #[derive(Default)]
 pub struct Audio {
+    pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
     pub missing: HashMap<(u32, usize), String>,
-    slots: HashMap<(u32, usize), Arc<SlotControls>>,
+    slots: HashMap<(u32, usize), (Arc<SlotControls>, Editor)>,
+    editing: Option<((u32, usize), Arc<SlotControls>, Editor)>,
     pub sends: HashMap<(u32, u32), Arc<Fader>>,
 }
 
@@ -183,8 +185,31 @@ impl Audio {
         })?);
         Ok(())
     }
+    pub fn begin_edit(
+        &mut self,
+        key: (u32, usize),
+        slot: &mut PresetSlot,
+    ) -> Result<(Editor, u32, usize)> {
+        let (controls, editor, rate) = if let Some(live) = &self.live {
+            let (controls, editor) = self.slots.get(&key).ok_or("Missing live slot")?.clone();
+            controls.set_keep_active(true);
+            (controls, editor, live.sample_rate)
+        } else {
+            let (plugin, editor) = instantiate(slot, false, false)?;
+            let effect = FxSlot::from_boxed(plugin);
+            effect.controls.set_keep_active(true);
+            (Arc::clone(&effect.controls), editor, 48000)
+        };
+        self.editing = Some((key, controls, editor.clone()));
+        Ok((editor, rate, BLOCK as usize))
+    }
+    pub fn end_edit(&mut self) {
+        if let Some((_, controls, _)) = self.editing.take() {
+            controls.set_keep_active(false);
+        }
+    }
     pub fn sync_slot(&self, key: (u32, usize), slot: &PresetSlot) {
-        if let Some(ctrl) = self.slots.get(&key) {
+        if let Some((ctrl, _)) = self.slots.get(&key) {
             ctrl.set_bypass(slot.bypass);
             ctrl.set_wet_dry(slot.wet_dry);
         }
@@ -224,10 +249,21 @@ impl Audio {
             if self.missing.contains_key(&key) {
                 continue;
             }
+            if let Some((editing, controls, editor)) = &self.editing
+                && *editing == key
+            {
+                let effect = controls.resume().ok_or(astral_engine::ChainError::Shared)?;
+                self.slots
+                    .insert(key, (Arc::clone(controls), editor.clone()));
+                self.sync_slot(key, slot);
+                fx.push(effect);
+                continue;
+            }
             match instantiate(slot, false, false) {
-                Ok(plugin) => {
+                Ok((plugin, editor)) => {
                     let effect = FxSlot::from_boxed(plugin);
-                    self.slots.insert(key, Arc::clone(&effect.controls));
+                    self.slots
+                        .insert(key, (Arc::clone(&effect.controls), editor));
                     self.sync_slot(key, slot);
                     fx.push(effect);
                 }
@@ -270,8 +306,16 @@ impl Audio {
         }
         {
             let next = SessionPreset::load(path)?;
+            let extra: DeviceSettings = serde_json::from_slice(&std::fs::read(path)?)?;
             let mut audio = Audio::default();
             audio.route(&next)?;
+            audio.devices = next
+                .channels
+                .iter()
+                .zip(extra.channels)
+                .filter(|(c, _)| c.role != Role::Input)
+                .map(|(c, d)| (c.id, d))
+                .collect();
             *self = audio;
             *session = next;
         }
@@ -360,6 +404,34 @@ mod tests {
         audio.route(&s)?;
         s.channels[1].sends.push(send(2));
         assert!(audio.route(&s).is_err());
+        Ok(())
+    }
+}
+
+// Extend the v1 wire format locally. Plugin-host still validates all plugin blobs.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Device {
+    pub expose_as_virtual_device: bool,
+    pub virtual_device_name: Option<String>,
+}
+#[derive(serde::Deserialize)]
+struct DeviceSettings {
+    channels: Vec<Device>,
+}
+
+impl Audio {
+    pub fn save(&self, session: &SessionPreset, path: &Path) -> Result {
+        let mut data = serde_json::to_value(session)?;
+        for (i, c) in session.channels.iter().enumerate() {
+            if c.role == Role::Input {
+                continue;
+            }
+            let d = self.devices.get(&c.id).cloned().unwrap_or_default();
+            data["channels"][i]["expose_as_virtual_device"] = d.expose_as_virtual_device.into();
+            data["channels"][i]["virtual_device_name"] = d.virtual_device_name.into();
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(&data)?)?;
         Ok(())
     }
 }

@@ -1,0 +1,25 @@
+{
+  "productName": "AstralAudio",
+  "identifier": "audio.astral.mixer",
+  "build": {
+    "frontendDist": "ui/dist",
+    "beforeBuildCommand": "npm --prefix ui run build"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
+      "capabilities": [
+        {
+          "identifier": "mixer",
+          "windows": ["mixer"],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": { "icon": ["icons/icon.ico"] }
+}

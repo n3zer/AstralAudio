@@ -6,16 +6,16 @@
     "semantic_hash": "9fc5bad377e9bc20d13e1c544771b95d"
   },
   "crates/astral-app/Cargo.toml": {
-    "mtime": 1797800546.72954,
-    "seen": 1797801010.9339807,
-    "ast_hash": "b8d4e1aedc994d39916b970c1253dcec",
-    "semantic_hash": "b8d4e1aedc994d39916b970c1253dcec"
+    "mtime": 1797801646.384024,
+    "seen": 1797802552.7126167,
+    "ast_hash": "6aec457e038108017031175ab94f6970",
+    "semantic_hash": "6aec457e038108017031175ab94f6970"
   },
   "crates/astral-app/src/main.rs": {
-    "mtime": 1797800837.8442874,
-    "seen": 1797801010.9339886,
-    "ast_hash": "27658a6ad970ae79917fbab0222ced45",
-    "semantic_hash": "27658a6ad970ae79917fbab0222ced45"
+    "mtime": 1797801636.8634448,
+    "seen": 1797802552.7126255,
+    "ast_hash": "90a8377d3a5020fa0bced2a4f795d01e",
+    "semantic_hash": "90a8377d3a5020fa0bced2a4f795d01e"
   },
   "crates/astral-engine/Cargo.toml": {
     "mtime": 1797795698.321826,
@@ -24,10 +24,10 @@
     "semantic_hash": "d3312cf1f417adbeb68452e5ef327be0"
   },
   "crates/astral-engine/src/lib.rs": {
-    "mtime": 1797800014.2896297,
-    "seen": 1797800458.2031863,
-    "ast_hash": "c82b4c27c948073640414d09ee9454c0",
-    "semantic_hash": "c82b4c27c948073640414d09ee9454c0"
+    "mtime": 1797804206.4972675,
+    "seen": 1797804578.9972758,
+    "ast_hash": "708af3d2fca5c1a48b0e000302bfefc6",
+    "semantic_hash": "708af3d2fca5c1a48b0e000302bfefc6"
   },
   "crates/astral-engine/src/mixer.rs": {
     "mtime": 1797800084.6059783,
@@ -48,10 +48,10 @@
     "semantic_hash": "aacc6e66e2d47460631e2478bfa0a503"
   },
   "crates/astral-engine/src/tests.rs": {
-    "mtime": 1797795888.2906585,
-    "seen": 1797796507.6843233,
-    "ast_hash": "1399519476dca46209ea5966fa68feca",
-    "semantic_hash": "1399519476dca46209ea5966fa68feca"
+    "mtime": 1797804206.5063996,
+    "seen": 1797804578.9972827,
+    "ast_hash": "0242765c959be823d06c8594b89e1c3e",
+    "semantic_hash": "0242765c959be823d06c8594b89e1c3e"
   },
   "crates/astral-io/Cargo.toml": {
     "mtime": 1797796017.6521547,
@@ -84,16 +84,16 @@
     "semantic_hash": "afa9d4bcbb2a37289f75621595a091d8"
   },
   "crates/astral-plugin-host/Cargo.toml": {
-    "mtime": 1797798807.5633721,
-    "seen": 1797798982.6793482,
-    "ast_hash": "41d6fb486e862ca4f8ee3cf5b94333bc",
-    "semantic_hash": "41d6fb486e862ca4f8ee3cf5b94333bc"
+    "mtime": 1797804545.617538,
+    "seen": 1797804578.9972894,
+    "ast_hash": "a0525c1cea4c2ef661c021fc88b885e7",
+    "semantic_hash": "a0525c1cea4c2ef661c021fc88b885e7"
   },
   "crates/astral-plugin-host/src/lib.rs": {
-    "mtime": 1797800611.5132594,
-    "seen": 1797801010.9340134,
-    "ast_hash": "0a74f6d338ab1bf2535f880b1d77ee77",
-    "semantic_hash": "0a74f6d338ab1bf2535f880b1d77ee77"
+    "mtime": 1797803977.1727788,
+    "seen": 1797804578.9972925,
+    "ast_hash": "9ef6ea9438d4155a6ad2cd36ac001e74",
+    "semantic_hash": "9ef6ea9438d4155a6ad2cd36ac001e74"
   },
   "AGENTS.md": {
     "mtime": 1797799567.0091481,
@@ -108,10 +108,10 @@
     "semantic_hash": "eff6071c2c2e50ddd856070420db0ead"
   },
   "crates/astral-plugin-host/src/clap.rs": {
-    "mtime": 1797799159.6620011,
-    "seen": 1797799662.448534,
-    "ast_hash": "d224b3b8245f05d895cf78fda87cefd8",
-    "semantic_hash": "d224b3b8245f05d895cf78fda87cefd8"
+    "mtime": 1797804286.3531237,
+    "seen": 1797804578.9972906,
+    "ast_hash": "2a383cf50d5ce8967ef614c5dc0d216e",
+    "semantic_hash": "2a383cf50d5ce8967ef614c5dc0d216e"
   },
   "crates/astral-plugin-host/src/scan.rs": {
     "mtime": 1797800673.293677,
@@ -120,16 +120,16 @@
     "semantic_hash": "ab437a61e94ff5f6fa1c91f8202076aa"
   },
   "crates/astral-plugin-host/src/vst3/instance.rs": {
-    "mtime": 1797799487.1621597,
-    "seen": 1797799662.4485416,
-    "ast_hash": "d7ccdfdb5876055a4d002df36a0a041a",
-    "semantic_hash": "d7ccdfdb5876055a4d002df36a0a041a"
+    "mtime": 1797804546.4658918,
+    "seen": 1797804578.997298,
+    "ast_hash": "a79a43aa1c9c857a3883ce38225e1e50",
+    "semantic_hash": "a79a43aa1c9c857a3883ce38225e1e50"
   },
   "crates/astral-plugin-host/src/vst3/mod.rs": {
-    "mtime": 1797799337.1560817,
-    "seen": 1797799662.448543,
-    "ast_hash": "efce3142ad3ae2f9e5cbb3b1fe50c50f",
-    "semantic_hash": "efce3142ad3ae2f9e5cbb3b1fe50c50f"
+    "mtime": 1797804546.4745617,
+    "seen": 1797804578.9973016,
+    "ast_hash": "768f685661f570945c1c5fbd22669c64",
+    "semantic_hash": "768f685661f570945c1c5fbd22669c64"
   },
   "crates/astral-plugin-host/src/vst3/module.rs": {
     "mtime": 1797798596.9469998,
@@ -144,16 +144,16 @@
     "semantic_hash": "4bef4fbaaf3856a26e262e48049dea64"
   },
   "crates/astral-app/src/chain.rs": {
-    "mtime": 1797800856.9513218,
-    "seen": 1797801010.9339836,
-    "ast_hash": "ac15fabbb91ab5aa596f60013662a896",
-    "semantic_hash": "ac15fabbb91ab5aa596f60013662a896"
+    "mtime": 1797804013.1028328,
+    "seen": 1797804578.9972563,
+    "ast_hash": "bebc5a077d3052e06d1fa6257ce4dab6",
+    "semantic_hash": "bebc5a077d3052e06d1fa6257ce4dab6"
   },
   "crates/astral-plugin-host/src/clap/editor.rs": {
-    "mtime": 1797799468.0378106,
-    "seen": 1797799662.448535,
-    "ast_hash": "6e5a4839e01af55ba810dc66e8f7b7e7",
-    "semantic_hash": "6e5a4839e01af55ba810dc66e8f7b7e7"
+    "mtime": 1797804295.7088645,
+    "seen": 1797804578.9972916,
+    "ast_hash": "3ac10cd653ba59a3b098ca120aa899a7",
+    "semantic_hash": "3ac10cd653ba59a3b098ca120aa899a7"
   },
   "crates/astral-plugin-host/src/preset.rs": {
     "mtime": 1797800687.3191988,
@@ -162,16 +162,16 @@
     "semantic_hash": "84bc2f16b8019944ff3eba78d8eff9c5"
   },
   "crates/astral-plugin-host/src/vst3/editor.rs": {
-    "mtime": 1797799468.04532,
-    "seen": 1797799662.4485397,
-    "ast_hash": "b8f86a1f8b92438b41223281d264eb4d",
-    "semantic_hash": "b8f86a1f8b92438b41223281d264eb4d"
+    "mtime": 1797804546.4562488,
+    "seen": 1797804578.9972959,
+    "ast_hash": "6d21be472f63dde406818e33ce7403a8",
+    "semantic_hash": "6d21be472f63dde406818e33ce7403a8"
   },
   "crates/astral-plugin-host/src/vst3/edits.rs": {
-    "mtime": 1797799468.046322,
-    "seen": 1797799662.4485407,
-    "ast_hash": "267461cd084f3591423a2d4ef3920bb5",
-    "semantic_hash": "267461cd084f3591423a2d4ef3920bb5"
+    "mtime": 1797804296.424825,
+    "seen": 1797804578.9972968,
+    "ast_hash": "9ef66e3464b34a124873e6c583501c69",
+    "semantic_hash": "9ef66e3464b34a124873e6c583501c69"
   },
   "crates/astral-plugin-host/src/vst3/stream.rs": {
     "mtime": 1797799487.1681602,
@@ -180,10 +180,10 @@
     "semantic_hash": "260872fba533c3979a00d70845266567"
   },
   "crates/astral-plugin-host/src/window.rs": {
-    "mtime": 1797799144.300021,
-    "seen": 1797799662.448546,
-    "ast_hash": "c7b193e6b07fc9fbade9a100306d5129",
-    "semantic_hash": "c7b193e6b07fc9fbade9a100306d5129"
+    "mtime": 1797803240.3555279,
+    "seen": 1797803799.0849183,
+    "ast_hash": "228986c4aceda4b80068f7bcac5032d4",
+    "semantic_hash": "228986c4aceda4b80068f7bcac5032d4"
   },
   "crates/astral-engine/src/delay.rs": {
     "mtime": 1797800084.391432,
@@ -198,15 +198,99 @@
     "semantic_hash": "9f8108cb7a0cddc28d007c7f8f9f358b"
   },
   "crates/astral-app/src/console.rs": {
-    "mtime": 1797800947.4973502,
-    "seen": 1797801010.9339855,
-    "ast_hash": "046df3cd2b0499342ecd668417ceb20d",
-    "semantic_hash": "046df3cd2b0499342ecd668417ceb20d"
+    "mtime": 1797804295.7098641,
+    "seen": 1797804578.9972577,
+    "ast_hash": "c51d4ba465cfa8c0cb6cd714dd13e44a",
+    "semantic_hash": "c51d4ba465cfa8c0cb6cd714dd13e44a"
   },
-  "crates/astral-app/src/gui.rs": {
-    "mtime": 1797800947.5113533,
-    "seen": 1797801010.933987,
-    "ast_hash": "ff491297889e22277d6d28cce164cbe2",
-    "semantic_hash": "ff491297889e22277d6d28cce164cbe2"
+  "crates/astral-app/build.rs": {
+    "mtime": 1797801637.078971,
+    "seen": 1797802552.7126195,
+    "ast_hash": "1be34a5c61c2c35365de3dab14298f0b",
+    "semantic_hash": "1be34a5c61c2c35365de3dab14298f0b"
+  },
+  "crates/astral-app/src/mixer.rs": {
+    "mtime": 1797804147.5948713,
+    "seen": 1797804578.9972606,
+    "ast_hash": "c9ba5d64520fd8c48705dc3cca1088e4",
+    "semantic_hash": "c9ba5d64520fd8c48705dc3cca1088e4"
+  },
+  "crates/astral-app/tauri.conf.json": {
+    "mtime": 1797801991.3728335,
+    "seen": 1797802552.7126276,
+    "ast_hash": "52bd9fe43319882c2b6a5046ad532ef8",
+    "semantic_hash": "52bd9fe43319882c2b6a5046ad532ef8"
+  },
+  "crates/astral-app/ui/drag.tsx": {
+    "mtime": 1797801991.1353128,
+    "seen": 1797802552.7126288,
+    "ast_hash": "0d15895cbcf115633813ab285f2f2a12",
+    "semantic_hash": "0d15895cbcf115633813ab285f2f2a12"
+  },
+  "crates/astral-app/ui/icons.tsx": {
+    "mtime": 1797801991.144321,
+    "seen": 1797802552.7126298,
+    "ast_hash": "2ee549ec2fb919ea6ce0ab2232f50a8c",
+    "semantic_hash": "2ee549ec2fb919ea6ce0ab2232f50a8c"
+  },
+  "crates/astral-app/ui/main.tsx": {
+    "mtime": 1797803660.7996945,
+    "seen": 1797803799.084879,
+    "ast_hash": "b66151fd10032f68b236e1b9aecdd7c9",
+    "semantic_hash": "b66151fd10032f68b236e1b9aecdd7c9"
+  },
+  "crates/astral-app/ui/model.ts": {
+    "mtime": 1797802081.5979111,
+    "seen": 1797802552.7126315,
+    "ast_hash": "57eef8deb24dde6c9c887d3213886064",
+    "semantic_hash": "57eef8deb24dde6c9c887d3213886064"
+  },
+  "crates/astral-app/ui/package.json": {
+    "mtime": 1797801991.3658311,
+    "seen": 1797802552.7126327,
+    "ast_hash": "b256f539eb7476b091369f290aaa74e4",
+    "semantic_hash": "b256f539eb7476b091369f290aaa74e4"
+  },
+  "crates/astral-app/ui/strip.tsx": {
+    "mtime": 1797803707.7038932,
+    "seen": 1797803799.0848827,
+    "ast_hash": "526d5bf06a51303345e9dff5bd4a3b19",
+    "semantic_hash": "526d5bf06a51303345e9dff5bd4a3b19"
+  },
+  "crates/astral-app/ui/tsconfig.json": {
+    "mtime": 1797801991.3698287,
+    "seen": 1797802552.712635,
+    "ast_hash": "e6540f9f8bc5ea17679026630009bb7e",
+    "semantic_hash": "e6540f9f8bc5ea17679026630009bb7e"
+  },
+  "crates/astral-app/ui/vite.config.ts": {
+    "mtime": 1797801991.2468278,
+    "seen": 1797802552.7126365,
+    "ast_hash": "245411b4cd9104247b2b152e58a303cb",
+    "semantic_hash": "245411b4cd9104247b2b152e58a303cb"
+  },
+  "crates/astral-app/README.md": {
+    "mtime": 1797802048.1696453,
+    "seen": 1797802552.712672,
+    "ast_hash": "1c504a3ff1c651108e93b27eab680739",
+    "semantic_hash": "1c504a3ff1c651108e93b27eab680739"
+  },
+  "crates/astral-app/ui/index.html": {
+    "mtime": 1797801991.34983,
+    "seen": 1797802552.7126732,
+    "ast_hash": "0bd765d6631b1a06522379b026f255cb",
+    "semantic_hash": "0bd765d6631b1a06522379b026f255cb"
+  },
+  "crates/astral-plugin-host/src/vst3/message.rs": {
+    "mtime": 1797803240.3475032,
+    "seen": 1797803799.0849135,
+    "ast_hash": "2ea44f90a4ea38bfa9eea97fce2580bd",
+    "semantic_hash": "2ea44f90a4ea38bfa9eea97fce2580bd"
+  },
+  "crates/astral-plugin-host/src/vst3/mirror.rs": {
+    "mtime": 1797804546.4689178,
+    "seen": 1797804578.9973004,
+    "ast_hash": "dc1755d2c5d5e9427891da8b51c7d8c6",
+    "semantic_hash": "dc1755d2c5d5e9427891da8b51c7d8c6"
   }
 }

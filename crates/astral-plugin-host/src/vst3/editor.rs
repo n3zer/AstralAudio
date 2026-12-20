@@ -10,6 +10,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+
 struct Frame {
     hwnd: AtomicPtr<c_void>,
     thread: std::thread::ThreadId,
@@ -35,7 +37,12 @@ impl IPlugFrameTrait for Frame {
         }
         let result = unsafe {
             if resize(hwnd, &*size) {
-                ::vst3::ComRef::from_raw_unchecked(view).onSize(size)
+                let result = ::vst3::ComRef::from_raw_unchecked(view).onSize(size);
+                if resize(hwnd, &*size) {
+                    result
+                } else {
+                    kResultFalse
+                }
             } else {
                 kResultFalse
             }
@@ -52,7 +59,10 @@ fn resize(hwnd: *mut c_void, r: &ViewRect) -> bool {
     )
 }
 
-pub(super) fn run(edit: &ComPtr<IEditController>, flush: impl Fn() -> Result<()>) -> Result<()> {
+pub(super) fn run(
+    edit: &ComPtr<IEditController>,
+    mut tick: impl FnMut() -> Result<std::time::Duration>,
+) -> Result<()> {
     let parent = Window::new()?;
     unsafe {
         let view = ComPtr::from_raw(edit.createView(c"editor".as_ptr()))
@@ -67,7 +77,17 @@ pub(super) fn run(edit: &ComPtr<IEditController>, flush: impl Fn() -> Result<()>
         });
         let interface = frame.as_com_ref::<IPlugFrame>().ok_or(Vst3Error::Missing)?;
         check(view.setFrame(interface.as_ptr()), "setFrame")?;
+        let scale = view.cast::<IPlugViewContentScaleSupport>();
+        let update_scale = |dpi: u32| {
+            if dpi != 0
+                && let Some(support) = &scale
+            {
+                support.setContentScaleFactor(dpi as f32 / 96.);
+            }
+        };
         let result = (|| {
+            let mut dpi = GetDpiForWindow(parent.0);
+            update_scale(dpi);
             let mut rect = ViewRect {
                 left: 0,
                 top: 0,
@@ -78,18 +98,41 @@ pub(super) fn run(edit: &ComPtr<IEditController>, flush: impl Fn() -> Result<()>
                 resize(parent.0, &rect);
             }
             check(view.attached(parent.0, platform), "attached")?;
-            let result = if view.getSize(&mut rect) == kResultOk && resize(parent.0, &rect) {
+            let result = (|| {
+                let mut sync_size = || -> Result<()> {
+                    check(view.getSize(&mut rect), "getSize")?;
+                    check(
+                        interface.resizeView(view.as_ptr(), &mut rect),
+                        "editor size",
+                    )
+                };
+                sync_size()?;
                 parent.show();
-                (|| {
-                    while parent.open() && window::pump() {
-                        flush()?;
+                sync_size()?;
+                let mut next = std::time::Instant::now();
+                while parent.open() {
+                    let current = GetDpiForWindow(parent.0);
+                    if current != dpi {
+                        dpi = current;
+                        update_scale(dpi);
+                        sync_size()?;
                     }
-                    flush()
-                })()
-            } else {
-                Err(Vst3Error::Call("editor size"))
-            };
-            result.and(check(view.removed(), "removed"))
+                    let now = std::time::Instant::now();
+                    if now >= next {
+                        let period = tick()?;
+                        // Don't replay missed blocks after a modal dialog.
+                        next = (next + period).max(now);
+                    }
+                    let wait = next.saturating_duration_since(std::time::Instant::now());
+                    if !window::pump(wait.as_micros().div_ceil(1000).min(10) as u32) {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+            result.and(check(view.removed(), "removed"))?;
+            // Commit gestures completed during teardown before state capture.
+            tick().map(|_| ())
         })();
         frame.hwnd.store(ptr::null_mut(), Ordering::Release);
         view.setFrame(ptr::null_mut());

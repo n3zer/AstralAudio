@@ -17,15 +17,38 @@ pub trait AudioPlugin: Send + Sync {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
     fn latency_samples(&self) -> usize;
     fn reset(&mut self);
+    /// Called off-thread when retaining a processor across a stream shutdown.
+    fn suspend(&mut self) {}
 }
 
 pub struct SlotControls {
+    keep_active: AtomicBool,
+    // Only touched during off-thread chain retirement and reconstruction.
+    parked: std::sync::Mutex<Option<Box<dyn AudioPlugin>>>,
     bypass: AtomicBool,
     wet_dry: AtomicU32,
 }
 
 // Each parameter is independent and publishes no other memory.
 impl SlotControls {
+    pub fn resume(self: &Arc<Self>) -> Option<FxSlot> {
+        let plugin = self.parked.lock().ok()?.take()?;
+        Some(FxSlot {
+            plugin: Some(plugin),
+            controls: Arc::clone(self),
+            dry_delay: DelayLine::default(),
+            latency: 0,
+        })
+    }
+    /// Process even when dry and retain the instance across stream restarts.
+    pub fn set_keep_active(&self, active: bool) {
+        self.keep_active.store(active, Ordering::Relaxed);
+        if !active && let Ok(mut parked) = self.parked.lock() {
+            let plugin = parked.take();
+            drop(parked);
+            drop(plugin);
+        }
+    }
     pub fn set_bypass(&self, bypass: bool) {
         self.bypass.store(bypass, Ordering::Relaxed);
     }
@@ -40,12 +63,25 @@ impl SlotControls {
 }
 
 pub struct FxSlot {
-    plugin: Box<dyn AudioPlugin>,
+    plugin: Option<Box<dyn AudioPlugin>>,
     dry_delay: DelayLine,
     latency: usize,
     pub controls: Arc<SlotControls>,
 }
 
+impl Drop for FxSlot {
+    fn drop(&mut self) {
+        // A monitor restart retires the chain but must preserve an open session.
+        if self.controls.keep_active.load(Ordering::Relaxed)
+            && let Some(mut plugin) = self.plugin.take()
+        {
+            plugin.suspend();
+            if let Ok(mut parked) = self.controls.parked.lock() {
+                *parked = Some(plugin);
+            }
+        }
+    }
+}
 impl FxSlot {
     pub fn new(plugin: impl AudioPlugin + 'static) -> Self {
         Self::from_boxed(Box::new(plugin))
@@ -53,10 +89,12 @@ impl FxSlot {
 
     pub fn from_boxed(plugin: Box<dyn AudioPlugin>) -> Self {
         Self {
-            plugin,
+            plugin: Some(plugin),
             dry_delay: DelayLine::default(),
             latency: 0,
             controls: Arc::new(SlotControls {
+                parked: Default::default(),
+                keep_active: AtomicBool::new(false),
                 bypass: AtomicBool::new(false),
                 wet_dry: AtomicU32::new(1.0f32.to_bits()),
             }),
@@ -93,8 +131,11 @@ impl FxChain {
             return Err(ChainError::InvalidConfig);
         }
         for slot in &mut slots {
-            slot.plugin.prepare(sample_rate, max_block_size);
-            slot.latency = slot.plugin.latency_samples();
+            let Some(plugin) = slot.plugin.as_mut() else {
+                continue;
+            };
+            plugin.prepare(sample_rate, max_block_size);
+            slot.latency = plugin.latency_samples();
             slot.dry_delay = DelayLine::new(slot.latency.min(delay::DEFAULT_MAX_PDC));
         }
         Ok(Self {
@@ -129,6 +170,9 @@ impl FxChain {
         let dry_l = &mut self.dry_left[..n];
         let dry_r = &mut self.dry_right[..n];
         for slot in &mut self.slots {
+            let Some(plugin) = slot.plugin.as_mut() else {
+                continue;
+            };
             let wet = if slot.controls.bypass.load(Ordering::Relaxed) {
                 0.
             } else {
@@ -144,17 +188,25 @@ impl FxChain {
                 dry_r.copy_from_slice(right);
             }
             if wet == 0. {
-                if slot.latency != 0 {
+                let pump = slot.controls.keep_active.load(Ordering::Relaxed);
+                if pump {
+                    if slot.latency == 0 {
+                        dry_l.copy_from_slice(left);
+                        dry_r.copy_from_slice(right);
+                    }
+                    plugin.process(left, right);
+                }
+                if pump || slot.latency != 0 {
                     left.copy_from_slice(dry_l);
                     right.copy_from_slice(dry_r);
                 }
                 continue;
             }
             if wet == 1. {
-                slot.plugin.process(left, right);
+                plugin.process(left, right);
                 continue;
             }
-            slot.plugin.process(left, right);
+            plugin.process(left, right);
             for (out, dry) in left
                 .iter_mut()
                 .chain(right.iter_mut())

@@ -1,77 +1,147 @@
-use super::{Result, Vst3Error, check};
+use super::{Result, Vst3Error, instance::signed};
 use ::vst3::{
     Class, ComPtr, ComWrapper,
     Steinberg::{Vst::*, *},
 };
 use std::{
     ptr,
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
 };
 
 const EMPTY: u64 = u64::MAX;
-pub(super) struct Edits(Vec<(u32, AtomicU64)>);
+pub(super) struct Edits {
+    slots: Vec<(u32, AtomicU64)>,
+    playback: OnceLock<Arc<Edits>>,
+    dirty: AtomicBool,
+    refresh_requested: AtomicBool,
+}
 impl Edits {
     pub fn new(params: &[crate::Parameter]) -> Self {
-        Self(
-            params
+        Self {
+            slots: params
                 .iter()
                 .map(|p| (p.id, AtomicU64::new(EMPTY)))
                 .collect(),
-        )
+            playback: Default::default(),
+            dirty: AtomicBool::new(false),
+            refresh_requested: AtomicBool::new(false),
+        }
+    }
+    pub fn connect(&self, playback: Arc<Edits>) -> Result<()> {
+        self.playback
+            .set(playback)
+            .map_err(|_| Vst3Error::Call("already connected"))
+    }
+    fn publish(&self, id: u32, value: f64) {
+        // Release publishes the complete point to the next block. Repeated
+        // edits coalesce per ID, so one busy knob cannot starve another.
+        self.dirty.store(true, Ordering::Release);
+        if let Some(target) = self.playback.get() {
+            target.record(id, value);
+        }
     }
     pub fn record(&self, id: u32, value: f64) -> tresult {
-        let Some((_, slot)) = self.0.iter().find(|(key, _)| *key == id) else {
+        if !(0.0..=1.0).contains(&value) {
+            return kInvalidArgument;
+        }
+        let Some((_, slot)) = self.slots.iter().find(|(key, _)| *key == id) else {
             return kInvalidArgument;
         };
         // Each atomic is a complete normalized value. Intermediate UI gestures
         // coalesce while the synchronous editor owns the idle processor.
         slot.store(value.to_bits(), Ordering::Relaxed);
+        self.publish(id, value);
         kResultOk
     }
     pub fn queues(&self) -> ComWrapper<Changes> {
         ComWrapper::new(Changes {
             points: self
-                .0
+                .slots
                 .iter()
                 .map(|_| ComWrapper::new(Point(AtomicU32::new(0), AtomicU64::new(0))))
                 .collect(),
             count: AtomicU32::new(0),
         })
     }
-    pub fn flush(
+    pub fn restart(&self, flags: i32) -> tresult {
+        if flags & signed(RestartFlags_::kParamValuesChanged) == 0 {
+            return kNotImplemented;
+        }
+        // Defer controller calls until outside the potentially reentrant callback.
+        self.refresh_requested.store(true, Ordering::Relaxed);
+        kResultOk
+    }
+    pub fn refresh(&self, controller: &ComPtr<IEditController>) {
+        if !self.refresh_requested.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        unsafe {
+            for index in 0..controller.getParameterCount() {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                if controller.getParameterInfo(index, &mut info) == kResultOk
+                    && info.flags & signed(ParameterInfo_::ParameterFlags_::kIsReadOnly) == 0
+                {
+                    let value = controller.getParamNormalized(info.id);
+                    if (0.0..=1.0).contains(&value)
+                        && let Some((_, slot)) = self.slots.iter().find(|(id, _)| *id == info.id)
+                    {
+                        // A pending performEdit takes precedence over a bulk refresh.
+                        if slot
+                            .compare_exchange(
+                                EMPTY,
+                                value.to_bits(),
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            )
+                            .is_ok()
+                        {
+                            self.publish(info.id, value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pub fn render(
         &self,
-        processor: &ComPtr<IAudioProcessor>,
         changes: &ComWrapper<Changes>,
+        buffers: &mut super::Buffers,
+        left: &mut [f32],
+        right: &mut [f32],
+        process: impl FnOnce(&mut ProcessData) -> bool,
     ) -> Result<()> {
-        // All COM objects were allocated before opening the editor. Only the
-        // control thread fills and synchronously hands these queues to the plugin.
         let mut count = 0;
         let mut points = changes.points.iter();
-        for (id, slot) in &self.0 {
-            let bits = slot.swap(EMPTY, Ordering::Relaxed);
-            if bits == EMPTY {
-                continue;
+        if self.dirty.swap(false, Ordering::Acquire) {
+            for (id, slot) in &self.slots {
+                if slot.load(Ordering::Relaxed) == EMPTY {
+                    continue;
+                }
+                let bits = slot.swap(EMPTY, Ordering::Relaxed);
+                if bits == EMPTY {
+                    continue;
+                }
+                let point = points.next().ok_or(Vst3Error::Missing)?;
+                point.0.store(*id, Ordering::Relaxed);
+                point.1.store(bits, Ordering::Relaxed);
+                count += 1;
             }
-            let point = points.next().ok_or(Vst3Error::Missing)?;
-            point.0.store(*id, Ordering::Relaxed);
-            point.1.store(bits, Ordering::Relaxed);
-            count += 1;
         }
         changes.count.store(count, Ordering::Release);
-        if count == 0 {
-            return Ok(());
-        }
         let input = changes
             .as_com_ref::<IParameterChanges>()
             .ok_or(Vst3Error::Missing)?;
-        // VST3 parameter-only flush. No audio buses, samples or transport.
-        let mut data = ProcessData {
-            processMode: super::MODE,
-            symbolicSampleSize: super::SAMPLE,
-            inputParameterChanges: input.as_ptr(),
-            ..unsafe { std::mem::zeroed() }
-        };
-        check(unsafe { processor.process(&mut data) }, "parameter flush")
+        if buffers.render(left, right, |data| {
+            data.inputParameterChanges = input.as_ptr();
+            process(data)
+        }) {
+            Ok(())
+        } else {
+            Err(Vst3Error::Call("process"))
+        }
     }
 }
 struct Point(AtomicU32, AtomicU64);

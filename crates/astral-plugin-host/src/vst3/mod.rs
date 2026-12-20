@@ -2,6 +2,8 @@
 mod editor;
 mod edits;
 mod instance;
+mod message;
+mod mirror;
 mod stream;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,8 +61,8 @@ fn check(code: i32, operation: &'static str) -> Result<()> {
 
 // All modules share one VST3 main thread, including discovery. Only DSP
 // methods cross threads. A synchronous reply fences reconfiguration and drop.
-#[derive(Default)]
 struct Control {
+    jobs: mpsc::Receiver<Job>,
     instances: HashMap<usize, Instance>,
     next: usize,
 }
@@ -83,8 +85,18 @@ fn control<T: Send + 'static>(
             std::thread::Builder::new()
                 .name("VST3 control".into())
                 .spawn(move || {
-                    let mut state = Control::default();
-                    for job in rx {
+                    // Keep the plugin and its HWND in the same physical pixel space.
+                    #[cfg(windows)]
+                    unsafe {
+                        use windows_sys::Win32::UI::HiDpi::*;
+                        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                    }
+                    let mut state = Control {
+                        jobs: rx,
+                        instances: HashMap::new(),
+                        next: 0,
+                    };
+                    while let Ok(job) = state.jobs.recv() {
                         job(&mut state);
                     }
                 })
@@ -166,9 +178,40 @@ impl Buffers {
     }
 }
 
+#[derive(Clone)]
+pub struct Vst3Editor {
+    feed: Arc<mirror::Feed>,
+    path: PathBuf,
+    id: String,
+    target: Arc<edits::Edits>,
+}
+impl Vst3Editor {
+    #[cfg(windows)]
+    pub fn run(self, initial: Option<Vst3State>, rate: u32, max: usize) -> Result<Vst3State> {
+        control(move |state| {
+            let mut editor = Instance::for_editor(state.module(self.path)?, Some(&self.id))?;
+            if let Some(data) = initial {
+                editor.set_state(data)?;
+            }
+            let (ins, outs, _) = editor.prepare(rate, max)?;
+            editor.connect(self.target)?;
+            editor.open_editor((ins, outs), rate, max, Some(self.feed.open()?), || {
+                // Monitor may retire or prepare processors while the view is modal.
+                if let Ok(job) = state.jobs.try_recv() {
+                    job(state);
+                }
+            })?;
+            editor.get_state()
+        })
+    }
+}
+
 /// Return the retired chain to the control side before dropping this handle.
 pub struct Vst3Plugin {
+    tap: mirror::Tap,
     key: usize,
+    target: Arc<edits::Edits>,
+    queues: ::vst3::ComWrapper<edits::Changes>,
     info: PluginInfo,
     parameters: Vec<Parameter>,
     processor: Option<ComPtr<IAudioProcessor>>,
@@ -190,7 +233,11 @@ impl Vst3Plugin {
             let key = state.next;
             state.next += 1;
             state.instances.insert(key, instance);
+            let target = Arc::new(edits::Edits::new(&parameters));
             Ok(Self {
+                tap: mirror::Tap::new(),
+                queues: target.queues(),
+                target,
                 key,
                 info,
                 parameters,
@@ -201,6 +248,14 @@ impl Vst3Plugin {
                 failed: Arc::default(),
             })
         })
+    }
+    pub fn editor(&self) -> Vst3Editor {
+        Vst3Editor {
+            feed: Arc::clone(&self.tap.feed),
+            path: self.info.path.clone(),
+            id: self.info.id.clone(),
+            target: Arc::clone(&self.target),
+        }
     }
     fn with_instance<T: Send + 'static>(
         &mut self,
@@ -213,16 +268,37 @@ impl Vst3Plugin {
     pub fn open_editor(&mut self) -> Result<()> {
         #[cfg(windows)]
         {
-            if self.buffers.is_none() {
-                self.try_prepare(48000, 256)?;
+            let (rate, max) = if self.buffers.is_some() {
+                self.config
+            } else {
+                (48000, 256)
+            };
+            let id = self.info.id.clone();
+            let edited = self.with_instance(move |i| {
+                if i.component_is_separate()
+                    && let Ok(state) = i.get_state()
+                {
+                    let mut editor = i.editor_copy(&id, state)?;
+                    let (ins, outs, _) = editor.prepare(rate, max)?;
+                    editor.open_editor((ins, outs), rate, max, None, || {})?;
+                    i.set_state(editor.get_state()?)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })?;
+            if edited {
+                return Ok(());
             }
-            self.with_instance(Instance::open_editor)
+            self.try_prepare(rate, max)?;
+            let buffers = self.buffers.as_ref().ok_or(Vst3Error::Missing)?;
+            let buses = (buffers.inputs.len(), buffers.outputs.len());
+            self.with_instance(move |i| i.open_editor(buses, rate, max, None, || {}))
         }
         #[cfg(not(windows))]
         Err(Vst3Error::Call("editor requires Windows"))
     }
     pub fn get_state(&mut self) -> Result<Vst3State> {
-        self.with_instance(Instance::get_state)
+        self.with_instance(|i| i.get_state())
     }
     pub fn set_state(&mut self, component: &[u8], controller: Option<&[u8]>) -> Result<()> {
         let data = Vst3State {
@@ -266,6 +342,9 @@ impl Vst3Plugin {
     }
 }
 impl AudioPlugin for Vst3Plugin {
+    fn suspend(&mut self) {
+        self.tap.stop();
+    }
     fn prepare(&mut self, rate: u32, max: usize) {
         let _ = self.try_prepare(rate, max);
     }
@@ -288,10 +367,14 @@ impl AudioPlugin for Vst3Plugin {
         {
             return;
         }
+        self.tap.capture(self.config.0, left, right);
         if let (Some(buffers), Some(processor)) = (&mut self.buffers, &self.processor)
-            && !buffers.render(left, right, |data| unsafe {
-                processor.process(data) == kResultOk
-            })
+            && self
+                .target
+                .render(&self.queues, buffers, left, right, |data| unsafe {
+                    processor.process(data) == kResultOk
+                })
+                .is_err()
         {
             // Standalone diagnostic, no other state is published.
             self.failed.store(true, Ordering::Relaxed);

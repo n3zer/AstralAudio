@@ -178,11 +178,11 @@ fn test_plugin(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 mod chain;
 mod console;
-mod gui;
+mod mixer;
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_none() {
-        return gui::run();
+        return mixer::run();
     }
     if args.peek().is_some_and(|s| {
         matches!(
