@@ -21,6 +21,7 @@ pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
         gain: 1.,
         mute: false,
         signal_mode: SignalMode::Stereo,
+        pinned_right: role == Role::Output,
         sends: vec![],
         chain: ChainPreset::default(),
     }
@@ -338,6 +339,26 @@ impl Audio {
     }
 }
 
+pub fn move_channel_index(len: usize, from: usize, target: usize, after: bool) -> Option<usize> {
+    if len == 0 || from >= len || target >= len {
+        return None;
+    }
+    let raw = target + usize::from(after);
+    let dest = if from < raw { raw - 1 } else { raw };
+    Some(dest.min(len - 1))
+}
+
+pub fn move_channel(session: &mut SessionPreset, from: usize, target: usize, after: bool) -> bool {
+    let Some(dest) = move_channel_index(session.channels.len(), from, target, after) else {
+        return false;
+    };
+    let target_pinned = session.channels[target].pinned_right;
+    let mut moved = session.channels.remove(from);
+    moved.pinned_right = target_pinned;
+    session.channels.insert(dest, moved);
+    true
+}
+
 pub fn move_slot(session: &mut SessionPreset, from: usize, j: usize, to: usize, at: usize) {
     let slot = session.channels[from].chain.slots.remove(j);
     let slots = &mut session.channels[to].chain.slots;
@@ -431,8 +452,46 @@ struct DeviceSettings {
     channels: Vec<Device>,
 }
 
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = path.with_extension(format!("tmp.{}.{stamp}", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn restore_session(path: &Path, index: &[PluginInfo]) -> (SessionPreset, Audio) {
+    if !path.exists() {
+        return (initial(), Audio::default());
+    }
+    let mut session = initial();
+    let mut audio = Audio::default();
+    if let Err(err) = audio.load(&mut session, None, path, index) {
+        eprintln!(
+            "Failed to restore last session ({}): {err}; using default session",
+            path.display()
+        );
+        return (initial(), Audio::default());
+    }
+    (session, audio)
+}
+
 impl Audio {
-    pub fn save(&self, session: &SessionPreset, path: &Path) -> Result {
+    pub fn encode_session(&self, session: &SessionPreset) -> Result<Vec<u8>> {
         let mut data = serde_json::to_value(session)?;
         for (i, c) in session.channels.iter().enumerate() {
             if c.role == Role::Input {
@@ -442,7 +501,12 @@ impl Audio {
             data["channels"][i]["expose_as_virtual_device"] = d.expose_as_virtual_device.into();
             data["channels"][i]["virtual_device_name"] = d.virtual_device_name.into();
         }
-        std::fs::write(path, serde_json::to_vec_pretty(&data)?)?;
+        Ok(serde_json::to_vec_pretty(&data)?)
+    }
+
+    pub fn save(&self, session: &SessionPreset, path: &Path) -> Result {
+        let bytes = self.encode_session(session)?;
+        write_atomic(path, &bytes)?;
         Ok(())
     }
 }

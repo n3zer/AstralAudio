@@ -18,6 +18,8 @@ import {
   connect,
   fail,
   file,
+  getAutostart,
+  setAutostart,
   useMixer,
 } from "./model";
 import { Drags, Handle } from "./drag";
@@ -28,9 +30,32 @@ function Settings({ close }: { close: () => void }) {
   const data = useMixer().data!;
   const ref = useRef<HTMLDialogElement>(null);
   const [paths, set] = useState(data.paths);
+  const [autostart, setAutostartState] = useState(data.start_with_windows);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   useEffect(() => {
     ref.current?.showModal();
+    let active = true;
+    getAutostart()
+      .then((enabled) => {
+        if (active) setAutostartState(enabled);
+      })
+      .catch(fail);
+    return () => {
+      active = false;
+    };
   }, []);
+  async function toggleAutostart(enabled: boolean) {
+    setAutostartBusy(true);
+    setAutostartState(enabled);
+    try {
+      await setAutostart(enabled);
+    } catch (e) {
+      setAutostartState(!enabled);
+      fail(e);
+    } finally {
+      setAutostartBusy(false);
+    }
+  }
   async function add() {
     try {
       const path = await choose("folder");
@@ -49,6 +74,19 @@ function Settings({ close }: { close: () => void }) {
         </button>
       </div>
       <p>Scan trusted VST3 and CLAP folders only. Scanning runs native code.</p>
+      <h3>Startup</h3>
+      <label className="setting-toggle">
+        <input
+          type="checkbox"
+          checked={autostart}
+          disabled={autostartBusy}
+          onChange={(e) => void toggleAutostart(e.target.checked)}
+        />
+        <span>
+          Launch on Windows startup
+          <small>Starts minimized in the system tray</small>
+        </span>
+      </label>
       <h3>System folders</h3>
       {data.defaults.map((path) => (
         <p key={path}>{path}</p>
@@ -205,15 +243,39 @@ function App() {
       </nav>
       <div className="flex min-h-0 flex-1">
         {open && <Browser plugins={data.plugins} />}
-        <main aria-label="Mixer workspace">
-          {data.channels.map((c, i) => (
-            <Strip
-              i={i}
-              key={c.id}
-              channels={data.channels}
-              online={!!data.rate}
-            />
-          ))}
+        <main className="workspace" aria-label="Mixer workspace">
+          <div className="zone zone-main" role="region" aria-label="Channels">
+            {data.channels.map(
+              (c, i) =>
+                !c.pinned_right && (
+                  <Strip
+                    i={i}
+                    key={c.id}
+                    channels={data.channels}
+                    online={!!data.rate}
+                  />
+                ),
+            )}
+          </div>
+          {data.channels.some((c) => c.pinned_right) && (
+            <div
+              className="zone zone-pinned"
+              role="region"
+              aria-label="Pinned channels"
+            >
+              {data.channels.map(
+                (c, i) =>
+                  c.pinned_right && (
+                    <Strip
+                      i={i}
+                      key={c.id}
+                      channels={data.channels}
+                      online={!!data.rate}
+                    />
+                  ),
+              )}
+            </div>
+          )}
         </main>
       </div>
       <footer>

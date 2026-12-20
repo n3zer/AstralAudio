@@ -176,13 +176,21 @@ fn test_plugin(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+mod autostart;
 mod chain;
 mod console;
 mod mixer;
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_none() {
-        return mixer::run();
+        return mixer::run(false);
+    }
+    if args.len() == 1
+        && args
+            .peek()
+            .is_some_and(|s| matches!(s.as_str(), "--minimized" | "--tray"))
+    {
+        return mixer::run(true);
     }
     if args.peek().is_some_and(|s| {
         matches!(
@@ -194,7 +202,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut passthrough = false;
     let mut buffer = None;
-    const USAGE: &str = "Usage: astral-app [--list-plugins [PATH] | --test-plugin PATH | --passthrough [--buffer-size FRAMES]]\n       astral-app [--load-chain TRUSTED.json] [--plugin PATH | --open-editor PATH]... [--save-chain FILE.json]";
+    const USAGE: &str = "Usage: astral-app [--minimized | --tray | --list-plugins [PATH] | --test-plugin PATH | --passthrough [--buffer-size FRAMES]]\n       astral-app [--load-chain TRUSTED.json] [--plugin PATH | --open-editor PATH]... [--save-chain FILE.json]";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--list-plugins" if !passthrough && buffer.is_none() && args.len() <= 1 => {

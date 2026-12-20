@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Cable, GripVertical, Power, Route, Save, X } from "./icons";
+import { Cable, GripVertical, Pin, Power, Route, Save, X } from "./icons";
 import {
   act,
   adjust,
@@ -11,7 +11,7 @@ import {
   type Level,
   type SignalMode,
 } from "./model";
-import { Handle, useTarget } from "./drag";
+import { Handle, useDropSide, useTarget } from "./drag";
 
 function Inline({
   value,
@@ -367,10 +367,12 @@ export function Strip({
   online: boolean;
 }) {
   const c = channels[i];
+  const dropSide = useDropSide(i);
   return (
     <article
       {...useTarget(i)}
       data-strip={i}
+      data-drop-side={dropSide}
       className={c.role}
       aria-label={c.name}
     >
@@ -386,7 +388,32 @@ export function Strip({
               </span>
               {String(i + 1).padStart(2, "0")}
             </h3>
-            {c.role !== "Input" && <DeviceControl c={c} i={i} />}
+            <div className="identity-actions">
+              {c.role !== "Input" && <DeviceControl c={c} i={i} />}
+              <button
+                type="button"
+                className="pin-btn"
+                aria-pressed={c.pinned_right}
+                aria-label={
+                  c.pinned_right ? "Unpin " + c.name : "Pin " + c.name + " to right"
+                }
+                title={c.pinned_right ? "Unpin from right" : "Pin to right"}
+                onClick={() => act({ Pin: [i, !c.pinned_right] })}
+              >
+                <Pin />
+              </button>
+              {c.role === "Group" && (
+                <button
+                  type="button"
+                  className="remove delete-bus"
+                  aria-label={"Delete " + c.name}
+                  title={"Delete " + c.name}
+                  onClick={() => act({ DeleteBus: i })}
+                >
+                  <X />
+                </button>
+              )}
+            </div>
           </div>
           <div className="name-row">
             <Inline

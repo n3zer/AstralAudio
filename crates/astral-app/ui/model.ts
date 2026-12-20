@@ -17,6 +17,7 @@ export interface Channel extends Level {
   role: "Input" | "Group" | "Output";
   name: string;
   signal_mode: SignalMode;
+  pinned_right: boolean;
   device: Device;
   slots: {
     name: string;
@@ -34,6 +35,7 @@ export interface Snapshot {
   paths: string[];
   defaults: string[];
   rate: number | null;
+  start_with_windows: boolean;
 }
 export type Drag =
   | { Channel: number }
@@ -43,11 +45,13 @@ export type Drag =
 type Action =
   | "Monitor"
   | "AddBus"
+  | { DeleteBus: number }
   | { Drop: [Drag, number, number] }
   | { Tap: [number, number] }
   | { Disconnect: [number, number] }
   | { Remove: [number, number] }
   | { Rename: [number, string] }
+  | { Pin: [number, boolean] }
   | { Device: [number, Device] }
   | { Scan: string[] }
   | { Save: [string, number | null] }
@@ -100,6 +104,13 @@ export async function edit(i: number, j: number) {
 }
 export function choose(kind: string) {
   return invoke<string | null>("choose", { kind });
+}
+export function getAutostart() {
+  return invoke<boolean>("get_autostart");
+}
+export async function setAutostart(enabled: boolean) {
+  await invoke("set_autostart", { enabled });
+  await hydrate().catch(fail);
 }
 export async function file(
   kind: "load" | "save" | "plugin",

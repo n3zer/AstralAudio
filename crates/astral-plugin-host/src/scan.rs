@@ -70,10 +70,12 @@ pub fn scan_plugins(custom: Option<&Path>) -> Vec<PluginInfo> {
 pub struct Settings {
     // Store only additions so relocating the config doesn't freeze system paths.
     pub plugin_search_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub start_with_windows: bool,
 }
 
 impl Settings {
-    fn path() -> std::io::Result<PathBuf> {
+    pub fn config_dir() -> std::io::Result<PathBuf> {
         let base = if cfg!(windows) {
             env::var_os("APPDATA").map(PathBuf::from)
         } else {
@@ -83,7 +85,10 @@ impl Settings {
         };
         Ok(base
             .ok_or_else(|| std::io::Error::other("No config directory"))?
-            .join("AstralAudio/settings.json"))
+            .join("AstralAudio"))
+    }
+    fn path() -> std::io::Result<PathBuf> {
+        Ok(Self::config_dir()?.join("settings.json"))
     }
     pub fn read() -> std::io::Result<Self> {
         match Self::load(&Self::path()?) {
@@ -182,6 +187,7 @@ mod tests {
         let path = env::temp_dir().join(format!("settings-{}.json", std::process::id()));
         let settings = Settings {
             plugin_search_paths: vec!["custom/fx".into()],
+            start_with_windows: true,
         };
         settings.save(&path)?;
         assert_eq!(Settings::load(&path)?, settings);

@@ -97,6 +97,7 @@ pub struct SendPreset {
     pub tap: Tap,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(from = "RawChannelPreset")]
 pub struct ChannelPreset {
     pub id: u32,
     pub name: String,
@@ -106,8 +107,42 @@ pub struct ChannelPreset {
     pub mute: bool,
     #[serde(default)]
     pub signal_mode: SignalMode,
+    pub pinned_right: bool,
     pub sends: Vec<SendPreset>,
     pub chain: ChainPreset,
+}
+
+#[derive(Deserialize)]
+struct RawChannelPreset {
+    id: u32,
+    name: String,
+    role: Role,
+    device_label: String,
+    gain: f32,
+    mute: bool,
+    #[serde(default)]
+    signal_mode: SignalMode,
+    #[serde(default)]
+    pinned_right: Option<bool>,
+    sends: Vec<SendPreset>,
+    chain: ChainPreset,
+}
+
+impl From<RawChannelPreset> for ChannelPreset {
+    fn from(raw: RawChannelPreset) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name,
+            pinned_right: raw.pinned_right.unwrap_or(raw.role == Role::Output),
+            role: raw.role,
+            device_label: raw.device_label,
+            gain: raw.gain,
+            mute: raw.mute,
+            signal_mode: raw.signal_mode,
+            sends: raw.sends,
+            chain: raw.chain,
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionPreset {
@@ -310,6 +345,7 @@ mod tests {
                         1 => SignalMode::Left,
                         _ => SignalMode::Mono,
                     },
+                    pinned_right: role == Role::Output,
                     sends: if i == 0 {
                         vec![]
                     } else {
@@ -326,6 +362,20 @@ mod tests {
         };
         session.save(&path)?;
         assert_eq!(SessionPreset::load(&path)?, session);
+        // Legacy preset without `pinned_right` pins Output/Master by default.
+        let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        if let Some(channels) = legacy["channels"].as_array_mut() {
+            for ch in channels {
+                if let Some(obj) = ch.as_object_mut() {
+                    obj.remove("pinned_right");
+                }
+            }
+        }
+        fs::write(&path, serde_json::to_vec_pretty(&legacy)?)?;
+        let restored = SessionPreset::load(&path)?;
+        assert!(restored.channels[0].pinned_right);
+        assert!(!restored.channels[1].pinned_right);
+        assert!(!restored.channels[2].pinned_right);
         fs::remove_file(path)?;
         Ok(())
     }

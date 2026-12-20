@@ -27,6 +27,7 @@ export const Power = icon("M12 2v10M7 5a9 9 0 1 0 10 0");
 export const Save = icon("M3 3h14l4 4v14H3zM8 3v6h8V3M7 21v-8h10v8");
 export const X = icon("M6 6l12 12M18 6 6 18");
 export const Plus = icon("M4 12h16M12 4v16");
+export const Pin = icon("M12 17v5M5 17h14v-1.8l-2-2V7h1V5H6v2h1v6.2l-2 2z");
 export const PanelLeft = icon("M3 4h18v16H3zM9 4v16");
 export const FolderOpen = icon("M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8z");
 export const Headphones = icon(
