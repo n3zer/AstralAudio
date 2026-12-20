@@ -12,10 +12,10 @@
     "semantic_hash": "a8ef827dd39bae88dc1076b2d85edd56"
   },
   "crates/astral-app/src/main.rs": {
-    "mtime": 1797805760.3654182,
-    "seen": 1797806489.105816,
-    "ast_hash": "6e0c4c31be6f07b03a7bb9cf05c49ddc",
-    "semantic_hash": "6e0c4c31be6f07b03a7bb9cf05c49ddc"
+    "mtime": 1797809364.6920161,
+    "seen": 1797809422.3717952,
+    "ast_hash": "0627b0b4e75fbc0a031b3865bfb0754a",
+    "semantic_hash": "0627b0b4e75fbc0a031b3865bfb0754a"
   },
   "crates/astral-engine/Cargo.toml": {
     "mtime": 1797795698.321826,
@@ -114,10 +114,10 @@
     "semantic_hash": "2a383cf50d5ce8967ef614c5dc0d216e"
   },
   "crates/astral-plugin-host/src/scan.rs": {
-    "mtime": 1797807804.458313,
-    "seen": 1797808221.7028475,
-    "ast_hash": "8061ac22c3248b592c1ce5f284a4d4f6",
-    "semantic_hash": "8061ac22c3248b592c1ce5f284a4d4f6"
+    "mtime": 1797809364.763506,
+    "seen": 1797809422.3718388,
+    "ast_hash": "23c6909e9fc0da72b6f1ce41c81e8c37",
+    "semantic_hash": "23c6909e9fc0da72b6f1ce41c81e8c37"
   },
   "crates/astral-plugin-host/src/vst3/instance.rs": {
     "mtime": 1797804582.7157443,
@@ -198,10 +198,10 @@
     "semantic_hash": "39ec36f379087a1596cab6556a6170f6"
   },
   "crates/astral-app/src/console.rs": {
-    "mtime": 1797808556.450246,
-    "seen": 1797808806.3068984,
-    "ast_hash": "8e199988551a5d03d6a3c96303e90233",
-    "semantic_hash": "8e199988551a5d03d6a3c96303e90233"
+    "mtime": 1797809413.088632,
+    "seen": 1797809422.3717935,
+    "ast_hash": "8e38fd9d45a4e3d671a9d00ec1188ca8",
+    "semantic_hash": "8e38fd9d45a4e3d671a9d00ec1188ca8"
   },
   "crates/astral-app/build.rs": {
     "mtime": 1797801637.078971,
@@ -210,10 +210,10 @@
     "semantic_hash": "1be34a5c61c2c35365de3dab14298f0b"
   },
   "crates/astral-app/src/mixer.rs": {
-    "mtime": 1797808605.7204993,
-    "seen": 1797808806.3069017,
-    "ast_hash": "d51e6344e312c72268efd9d6e67e4d5e",
-    "semantic_hash": "d51e6344e312c72268efd9d6e67e4d5e"
+    "mtime": 1797809395.2124703,
+    "seen": 1797809422.3717964,
+    "ast_hash": "a4c295869298c19547a81bd40f520834",
+    "semantic_hash": "a4c295869298c19547a81bd40f520834"
   },
   "crates/astral-app/tauri.conf.json": {
     "mtime": 1797801991.3728335,
@@ -234,16 +234,16 @@
     "semantic_hash": "48c39b54c189d7bca9764a5b694146c0"
   },
   "crates/astral-app/ui/main.tsx": {
-    "mtime": 1797808690.4984949,
-    "seen": 1797808806.3069067,
-    "ast_hash": "6bd50f84c5e0b1816d12358dc985677c",
-    "semantic_hash": "6bd50f84c5e0b1816d12358dc985677c"
+    "mtime": 1797809395.3735518,
+    "seen": 1797809422.371804,
+    "ast_hash": "726503db86b982cc4a49889c024cde19",
+    "semantic_hash": "726503db86b982cc4a49889c024cde19"
   },
   "crates/astral-app/ui/model.ts": {
-    "mtime": 1797808656.1941116,
-    "seen": 1797808806.3069086,
-    "ast_hash": "ef6e34d17ef1479cd45779d6c5dedb00",
-    "semantic_hash": "ef6e34d17ef1479cd45779d6c5dedb00"
+    "mtime": 1797809395.281109,
+    "seen": 1797809422.3718061,
+    "ast_hash": "3ff469243c837ca69a32a55368a0d1f8",
+    "semantic_hash": "3ff469243c837ca69a32a55368a0d1f8"
   },
   "crates/astral-app/ui/package.json": {
     "mtime": 1797801991.3658311,
@@ -252,10 +252,10 @@
     "semantic_hash": "b256f539eb7476b091369f290aaa74e4"
   },
   "crates/astral-app/ui/strip.tsx": {
-    "mtime": 1797808681.9727662,
-    "seen": 1797808806.306911,
-    "ast_hash": "f18a35b183516b6c5edfd9668f3a7fa6",
-    "semantic_hash": "f18a35b183516b6c5edfd9668f3a7fa6"
+    "mtime": 1797809059.1606767,
+    "seen": 1797809422.3718088,
+    "ast_hash": "e0902db42d420b04dccf036ea82e631d",
+    "semantic_hash": "e0902db42d420b04dccf036ea82e631d"
   },
   "crates/astral-app/ui/tsconfig.json": {
     "mtime": 1797801991.3698287,
@@ -304,5 +304,11 @@
     "seen": 1797808221.702821,
     "ast_hash": "26cf87f08a5953fcdc23250988435667",
     "semantic_hash": "26cf87f08a5953fcdc23250988435667"
+  },
+  "crates/astral-app/src/scenes.rs": {
+    "mtime": 1797809400.2389596,
+    "seen": 1797809422.371798,
+    "ast_hash": "361b80eaa87e2fe22ac9bb748288f4d2",
+    "semantic_hash": "361b80eaa87e2fe22ac9bb748288f4d2"
   }
 }

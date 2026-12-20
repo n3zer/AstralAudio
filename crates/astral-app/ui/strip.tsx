@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Cable, GripVertical, Pin, Power, Route, Save, X } from "./icons";
 import {
   act,
@@ -8,6 +8,7 @@ import {
   listInputDevices,
   listOutputDevices,
   mix,
+  setChannelColor,
   setChannelInput,
   setChannelOutput,
   setMode,
@@ -20,23 +21,49 @@ import {
   type SignalMode,
 } from "./model";
 import { Handle, useDropSide, useTarget } from "./drag";
-import { controlMenuProps, openMenu, type MenuItem } from "./menu";
+import {
+  bindingMenuItems,
+  controlMenuProps,
+  isEditableTarget,
+  openMenu,
+  type ColorSwatch,
+  type MenuItem,
+} from "./menu";
+
+const CHANNEL_COLORS: readonly ColorSwatch[] = [
+  { label: "Default", value: null },
+  { label: "Steel Blue", value: "#4A7BA7" },
+  { label: "Sage", value: "#4E8A6E" },
+  { label: "Amber", value: "#B0833E" },
+  { label: "Rose", value: "#A85458" },
+  { label: "Violet", value: "#7B66A3" },
+  { label: "Slate", value: "#6E7B85" },
+  { label: "Teal", value: "#3F878C" },
+];
 
 function Inline({
   value,
   label,
   save,
   editing = false,
+  editNonce = 0,
   onDone,
 }: {
   value: string;
   label: string;
   save: (v: string) => void;
   editing?: boolean;
+  editNonce?: number;
   onDone?: () => void;
 }) {
   const cancel = useRef(false);
   const [draft, set] = useState<string | null>(editing ? value : null);
+  useEffect(() => {
+    if (editNonce > 0) {
+      cancel.current = false;
+      set(value);
+    }
+  }, [editNonce, value]);
   if (draft === null)
     return (
       <button
@@ -242,11 +269,18 @@ function OutputDeviceSelect({ c, i }: Props) {
 
 // Output header: device selector plus a compact virtual-cable toggle. Renaming the
 // Windows device swaps both for an inline field so the strip width never changes.
-function OutputControls({ c, i }: Props) {
+function OutputControls({
+  c,
+  i,
+  renameNonce,
+}: Props & { renameNonce: number }) {
   const [renaming, setRenaming] = useState(false);
   const d = c.device;
   const active = d.expose_as_virtual_device;
   const name = d.virtual_device_name || c.name;
+  useEffect(() => {
+    if (renameNonce > 0 && active) setRenaming(true);
+  }, [renameNonce, active]);
   const toggle = () =>
     void act({ Device: [i, { ...d, expose_as_virtual_device: !active }] });
   if (renaming)
@@ -276,6 +310,7 @@ function OutputControls({ c, i }: Props) {
         onClick={toggle}
         onContextMenu={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           openMenu(e.clientX, e.clientY, [
             {
               kind: "item",
@@ -316,10 +351,59 @@ function Insert({ c, i, j }: { j: number } & Props) {
         label: "Set 0% (Dry)",
         action: () => mix(i, j, { wet: 0 }),
       },
+      ...bindingMenuItems({ InsertWet: [i, j] }),
     ],
   );
+  const insertMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: MenuItem[] = s.missing
+      ? [
+          {
+            kind: "item",
+            label: "Locate Plugin…",
+            action: () => void file("plugin", i, j),
+          },
+          {
+            kind: "item",
+            label: "Remove",
+            action: () => void act({ Remove: [i, j] }),
+          },
+        ]
+      : [
+          {
+            kind: "item",
+            label: "Open Editor",
+            action: () => void edit(i, j),
+          },
+          {
+            kind: "item",
+            label: s.bypass ? "Enable Effect" : "Bypass Effect",
+            action: () => mix(i, j, { bypass: !s.bypass }),
+          },
+          {
+            kind: "item",
+            label: "Reset Wet (100%)",
+            hint: "Alt+Click",
+            action: () => mix(i, j, { wet: 1 }),
+          },
+          ...bindingMenuItems({ InsertBypass: [i, j] }),
+          { kind: "divider" },
+          {
+            kind: "item",
+            label: "Remove",
+            action: () => void act({ Remove: [i, j] }),
+          },
+        ];
+    openMenu(e.clientX, e.clientY, items);
+  };
   return (
-    <section {...useTarget(i, j)} className="slot" data-bypassed={s.bypass}>
+    <section
+      {...useTarget(i, j)}
+      className="slot"
+      data-bypassed={s.bypass}
+      onContextMenu={insertMenu}
+    >
       <div className="slot-head">
         <Handle drag={{ Slot: [i, j] }} label={"Move " + s.name}>
           <GripVertical />
@@ -362,6 +446,18 @@ function Insert({ c, i, j }: { j: number } & Props) {
             aria-label={"Bypass " + s.name}
             aria-pressed={s.bypass}
             onClick={() => mix(i, j, { bypass: !s.bypass })}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openMenu(e.clientX, e.clientY, [
+                {
+                  kind: "item",
+                  label: s.bypass ? "Enable Effect" : "Bypass Effect",
+                  action: () => mix(i, j, { bypass: !s.bypass }),
+                },
+                ...bindingMenuItems({ InsertBypass: [i, j] }),
+              ]);
+            }}
           >
             <Power />
           </button>
@@ -389,14 +485,20 @@ function Rack({ c, i }: Props) {
     <>
       <div className="row section-title">
         <h3>Inserts · {c.slots.length}</h3>
-        <button
-          className="ml-auto"
-          title="Save FX chain"
-          aria-label="Save FX chain"
+        <Handle
+          drag={{ Chain: i }}
+          className="ml-auto save-chain handle"
+          label={
+            c.slots.length > 0
+              ? "Save FX Chain · Drag to another strip to duplicate"
+              : "Save FX Chain"
+          }
+          ghost={"Duplicate " + c.name + " FX chain"}
+          disabled={c.slots.length === 0}
           onClick={() => file("save", i)}
         >
           <Save />
-        </button>
+        </Handle>
       </div>
       {c.slots.map((s, j) => (
         <Insert c={c} i={i} j={j} key={s.name + j} />
@@ -519,6 +621,7 @@ function Fader({
                   },
                 ]
               : []),
+            ...bindingMenuItems({ ChannelFader: i }),
           ]
         : [
             {
@@ -548,6 +651,8 @@ function Fader({
               label: "Toggle Mute",
               action: () => adjust(i, j, { mute: !mute }),
             },
+            ...bindingMenuItems({ SendLevel: [i, j!] }),
+            { kind: "divider" },
             {
               kind: "item",
               label: "Remove Send",
@@ -566,6 +671,7 @@ function Fader({
       },
       { kind: "item", label: "Hard Left (L)", action: () => setPan(i, -1) },
       { kind: "item", label: "Hard Right (R)", action: () => setPan(i, 1) },
+      ...bindingMenuItems({ ChannelPan: i }),
     ],
   );
   const slider = (
@@ -599,6 +705,20 @@ function Fader({
       aria-label={"Mute " + name}
       aria-pressed={mute}
       onClick={() => adjust(i, j, { mute: !mute })}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openMenu(e.clientX, e.clientY, [
+          {
+            kind: "item",
+            label: mute ? "Unmute" : "Toggle Mute",
+            action: () => adjust(i, j, { mute: !mute }),
+          },
+          ...bindingMenuItems(
+            channel ? { ChannelMute: i } : { SendMute: [i, j!] },
+          ),
+        ]);
+      }}
     >
       {channel ? (mute ? (showSolo ? "M" : "Muted") : showSolo ? "M" : "Mute") : "M"}
     </button>
@@ -646,6 +766,18 @@ function Fader({
               aria-label={"Solo " + name}
               aria-pressed={!!solo}
               onClick={() => setSolo(i, !solo)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openMenu(e.clientX, e.clientY, [
+                  {
+                    kind: "item",
+                    label: solo ? "Unsolo" : "Toggle Solo",
+                    action: () => setSolo(i, !solo),
+                  },
+                  ...bindingMenuItems({ ChannelSolo: i }),
+                ]);
+              }}
             >
               S
             </button>
@@ -713,24 +845,98 @@ export function Strip({
   channels,
   i,
   online,
+  onSaveScene,
 }: {
   channels: Channel[];
   i: number;
   online: boolean;
+  onSaveScene: () => void;
 }) {
   const c = channels[i];
   const dropSide = useDropSide(i);
+  const [renameNonce, setRenameNonce] = useState(0);
+  const [cableRenameNonce, setCableRenameNonce] = useState(0);
   const deletable =
-    c.role === "Group" ||
-    (c.role === "Output" &&
-      channels.filter((x) => x.role === "Output").length > 1);
+    c.role === "Group" || channels.filter((x) => x.role === c.role).length > 1;
+  const openStripMenu = (e: React.MouseEvent) => {
+    if (isEditableTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const items: MenuItem[] = [
+      {
+        kind: "item",
+        label: "Rename",
+        action: () => setRenameNonce((n) => n + 1),
+      },
+      { kind: "divider" },
+      {
+        kind: "swatches",
+        label: "Header Color",
+        selected: c.color,
+        swatches: CHANNEL_COLORS,
+        onSelect: (color) => setChannelColor(i, color),
+      },
+      { kind: "divider" },
+      {
+        kind: "item",
+        label: c.mute ? "Unmute" : "Toggle Mute",
+        action: () => adjust(i, null, { mute: !c.mute }),
+      },
+      ...(c.role !== "Output"
+        ? [
+            {
+              kind: "item" as const,
+              label: c.solo ? "Unsolo" : "Toggle Solo",
+              action: () => setSolo(i, !c.solo),
+            },
+          ]
+        : []),
+      {
+        kind: "item",
+        label: c.pinned_right ? "Unpin from Right" : "Pin to Right",
+        action: () => void act({ Pin: [i, !c.pinned_right] }),
+      },
+      ...(c.role === "Output" && c.device.expose_as_virtual_device
+        ? [
+            {
+              kind: "item" as const,
+              label: "Rename Windows Device…",
+              action: () => setCableRenameNonce((n) => n + 1),
+            },
+          ]
+        : []),
+      ...bindingMenuItems({ ChannelMute: i }),
+      { kind: "divider" },
+      {
+        kind: "item",
+        label: "Save Current as Scene...",
+        action: onSaveScene,
+      },
+      ...(deletable
+        ? [
+            {
+              kind: "item" as const,
+              label: "Delete " + c.name,
+              action: () => void act({ DeleteBus: i }),
+            },
+          ]
+        : []),
+    ];
+    openMenu(e.clientX, e.clientY, items);
+  };
+  const style = c.color
+    ? ({ "--channel-accent": c.color } as CSSProperties)
+    : undefined;
   return (
     <article
       {...useTarget(i)}
       data-strip={i}
       data-drop-side={dropSide}
+      data-accent={c.color ? "true" : undefined}
       className={c.role}
+      style={style}
       aria-label={c.name}
+      onContextMenu={openStripMenu}
     >
       <header className="row">
         <Handle drag={{ Channel: i }} label={"Move " + c.name}>
@@ -746,7 +952,7 @@ export function Strip({
             </h3>
             <div className="identity-actions">
               {c.role === "Output" ? (
-                <OutputControls c={c} i={i} />
+                <OutputControls c={c} i={i} renameNonce={cableRenameNonce} />
               ) : (
                 <InputDeviceSelect c={c} i={i} />
               )}
@@ -779,6 +985,7 @@ export function Strip({
             <Inline
               value={c.name}
               label="Channel name"
+              editNonce={renameNonce}
               save={(name) => act({ Rename: [i, name] })}
             />
             <SignalModeControl c={c} i={i} />
@@ -827,6 +1034,8 @@ export function Strip({
                 label: "Toggle Mute",
                 action: () => adjust(i, j, { mute: !s.mute }),
               },
+              ...bindingMenuItems({ SendLevel: [i, j] }),
+              { kind: "divider" },
               {
                 kind: "item",
                 label: "Remove Send",

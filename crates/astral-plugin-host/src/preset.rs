@@ -96,6 +96,26 @@ pub struct SendPreset {
     pub mute: bool,
     pub tap: Tap,
 }
+/// Allowed muted studio header accents for channel strips.
+pub const CHANNEL_COLORS: &[&str] = &[
+    "#4A7BA7", // Steel Blue
+    "#4E8A6E", // Sage / Emerald
+    "#B0833E", // Amber
+    "#A85458", // Rose / Crimson
+    "#7B66A3", // Violet
+    "#6E7B85", // Slate
+    "#3F878C", // Teal
+];
+
+/// Returns the canonical uppercase hex code if `color` is in `CHANNEL_COLORS`.
+pub fn sanitize_channel_color(color: Option<&str>) -> Option<String> {
+    let raw = color?.trim();
+    CHANNEL_COLORS
+        .iter()
+        .find(|allowed| allowed.eq_ignore_ascii_case(raw))
+        .map(|allowed| (*allowed).to_owned())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(from = "RawChannelPreset")]
 pub struct ChannelPreset {
@@ -108,6 +128,8 @@ pub struct ChannelPreset {
     /// Output buses only: `None` follows the system default, `Some("")` is silent.
     #[serde(default)]
     pub output_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub gain: f32,
     pub mute: bool,
     #[serde(default)]
@@ -131,6 +153,8 @@ struct RawChannelPreset {
     input_device: Option<String>,
     #[serde(default)]
     output_device: Option<String>,
+    #[serde(default)]
+    color: Option<String>,
     gain: f32,
     mute: bool,
     #[serde(default)]
@@ -155,6 +179,7 @@ impl From<RawChannelPreset> for ChannelPreset {
             device_label: raw.device_label,
             input_device: raw.input_device,
             output_device: raw.output_device,
+            color: sanitize_channel_color(raw.color.as_deref()),
             gain: raw.gain,
             mute: raw.mute,
             solo: raw.solo,
@@ -365,6 +390,7 @@ mod tests {
                     device_label: "Default".into(),
                     input_device: (role == Role::Input).then(|| "USB Mic".into()),
                     output_device: (role == Role::Output).then(|| "Headphones".into()),
+                    color: (role == Role::Input).then(|| "#4A7BA7".into()),
                     gain: 0.5,
                     mute: i == 2,
                     solo: i == 1,
@@ -409,6 +435,7 @@ mod tests {
                     obj.remove("pinned_right");
                     obj.remove("input_device");
                     obj.remove("output_device");
+                    obj.remove("color");
                     obj.remove("solo");
                     obj.remove("pan");
                 }
@@ -421,8 +448,24 @@ mod tests {
         assert!(!restored.channels[2].pinned_right);
         assert!(restored.channels.iter().all(|c| c.input_device.is_none()));
         assert!(restored.channels.iter().all(|c| c.output_device.is_none()));
+        assert!(restored.channels.iter().all(|c| c.color.is_none()));
         assert!(restored.channels.iter().all(|c| !c.solo));
         assert!(restored.channels.iter().all(|c| c.pan == 0.0));
+        // Invalid color strings deserialize safely to None; valid hex normalizes case.
+        if let Some(channels) = legacy["channels"].as_array_mut() {
+            channels[0]["color"] = serde_json::json!("not-a-color");
+            channels[1]["color"] = serde_json::json!("#4e8a6e");
+        }
+        fs::write(&path, serde_json::to_vec_pretty(&legacy)?)?;
+        let sanitized = SessionPreset::load(&path)?;
+        assert_eq!(sanitized.channels[0].color, None);
+        assert_eq!(sanitized.channels[1].color.as_deref(), Some("#4E8A6E"));
+        assert_eq!(sanitize_channel_color(Some("javascript:alert(1)")), None);
+        assert_eq!(sanitize_channel_color(Some("#123456")), None);
+        assert_eq!(
+            sanitize_channel_color(Some(" #a85458 ")).as_deref(),
+            Some("#A85458")
+        );
         fs::remove_file(path)?;
         Ok(())
     }

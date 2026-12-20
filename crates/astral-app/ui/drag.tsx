@@ -1,10 +1,13 @@
 import {
   DndContext,
   DragOverlay,
-  useDraggable,
-  useDroppable,
+  PointerSensor,
   closestCenter,
   pointerWithin,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
   type CollisionDetection,
   type Over,
 } from "@dnd-kit/core";
@@ -16,18 +19,22 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { act, type Drag } from "./model";
+import { act, duplicateFxChain, type Drag } from "./model";
 
 type DropSide = "before" | "after";
 type Indicator = { index: number; side: DropSide } | null;
 const DropContext = createContext<Indicator>(null);
+const ChainDragContext = createContext<number | null>(null);
 
 const collision: CollisionDetection = (args) => {
   const drag: Drag = args.active.data.current?.drag;
   const fx = "Plugin" in drag || "Slot" in drag;
-  const droppableContainers = args.droppableContainers.filter(
-    (c) => c.data.current?.fx === fx,
-  );
+  const droppableContainers = args.droppableContainers.filter((c) => {
+    if (c.data.current?.fx !== fx) return false;
+    // Prevent dropping an FX chain onto its own source strip.
+    if ("Chain" in drag && c.data.current?.i === drag.Chain) return false;
+    return true;
+  });
   return (args.pointerCoordinates ? pointerWithin : closestCenter)({
     ...args,
     droppableContainers,
@@ -51,8 +58,14 @@ function computeSide(
 export function Drags({ children }: { children: ReactNode }) {
   const [label, set] = useState("");
   const [indicator, setIndicator] = useState<Indicator>(null);
+  const [chainSrc, setChainSrc] = useState<number | null>(null);
   const pointerX = useRef<number | null>(null);
   const tracking = useRef(false);
+  // Require a small drag distance so clicks on draggable buttons (e.g. Save FX Chain)
+  // still trigger their normal onClick handler reliably.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+  );
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -67,81 +80,104 @@ export function Drags({ children }: { children: ReactNode }) {
     pointerX.current = null;
     set("");
     setIndicator(null);
+    setChainSrc(null);
   }
 
   return (
-    <DropContext.Provider value={indicator}>
-      <DndContext
-        collisionDetection={collision}
-        onDragStart={(e) => {
-          set(e.active.data.current?.label);
-          const drag = e.active.data.current?.drag as Drag | undefined;
-          const isPointer =
-            e.activatorEvent instanceof PointerEvent &&
-            Number.isFinite(e.activatorEvent.clientX);
-          tracking.current = !!drag && "Channel" in drag && isPointer;
-          pointerX.current =
-            tracking.current && e.activatorEvent instanceof PointerEvent
-              ? e.activatorEvent.clientX
-              : null;
-          setIndicator(null);
-        }}
-        onDragMove={({ active, over }) => {
-          const drag = active.data.current?.drag as Drag | undefined;
-          if (!drag) return;
-          const next = computeSide(drag, over, pointerX.current);
-          setIndicator((prev) =>
-            prev?.index === next?.index && prev?.side === next?.side
-              ? prev
-              : next,
-          );
-        }}
-        onDragOver={({ active, over }) => {
-          const drag = active.data.current?.drag as Drag | undefined;
-          if (!drag) return;
-          setIndicator(computeSide(drag, over, pointerX.current));
-        }}
-        onDragCancel={reset}
-        onDragEnd={({ active, over }) => {
-          const lastPointerX = pointerX.current;
-          reset();
-          if (!over?.data.current) return;
-          const drag = active.data.current?.drag as Drag | undefined;
-          if (!drag) return;
-          const { i, j } = over.data.current;
-          if ("Channel" in drag) {
-            const next = computeSide(drag, over, lastPointerX);
-            const after = next?.side === "after" ? 1 : 0;
-            void act({ Drop: [drag, i, after] });
-            return;
-          }
-          void act({ Drop: [drag, i, j] });
-        }}
-      >
-        {children}
-        <DragOverlay dropAnimation={null}>
-          {label && <span className="ghost">{label}</span>}
-        </DragOverlay>
-      </DndContext>
-    </DropContext.Provider>
+    <ChainDragContext.Provider value={chainSrc}>
+      <DropContext.Provider value={indicator}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={collision}
+          onDragStart={(e) => {
+            set(e.active.data.current?.ghost ?? e.active.data.current?.label);
+            const drag = e.active.data.current?.drag as Drag | undefined;
+            const isPointer =
+              e.activatorEvent instanceof PointerEvent &&
+              Number.isFinite(e.activatorEvent.clientX);
+            tracking.current = !!drag && "Channel" in drag && isPointer;
+            pointerX.current =
+              tracking.current && e.activatorEvent instanceof PointerEvent
+                ? e.activatorEvent.clientX
+                : null;
+            setIndicator(null);
+            setChainSrc(drag && "Chain" in drag ? drag.Chain : null);
+          }}
+          onDragMove={({ active, over }) => {
+            const drag = active.data.current?.drag as Drag | undefined;
+            if (!drag) return;
+            const next = computeSide(drag, over, pointerX.current);
+            setIndicator((prev) =>
+              prev?.index === next?.index && prev?.side === next?.side
+                ? prev
+                : next,
+            );
+          }}
+          onDragOver={({ active, over }) => {
+            const drag = active.data.current?.drag as Drag | undefined;
+            if (!drag) return;
+            setIndicator(computeSide(drag, over, pointerX.current));
+          }}
+          onDragCancel={reset}
+          onDragEnd={({ active, over }) => {
+            const lastPointerX = pointerX.current;
+            reset();
+            if (!over?.data.current) return;
+            const drag = active.data.current?.drag as Drag | undefined;
+            if (!drag) return;
+            const { i, j } = over.data.current;
+            if ("Chain" in drag) {
+              if (i !== drag.Chain) void duplicateFxChain(drag.Chain, i);
+              return;
+            }
+            if ("Channel" in drag) {
+              const next = computeSide(drag, over, lastPointerX);
+              const after = next?.side === "after" ? 1 : 0;
+              void act({ Drop: [drag, i, after] });
+              return;
+            }
+            void act({ Drop: [drag, i, j] });
+          }}
+        >
+          {children}
+          <DragOverlay dropAnimation={null}>
+            {label && <span className="ghost">{label}</span>}
+          </DragOverlay>
+        </DndContext>
+      </DropContext.Provider>
+    </ChainDragContext.Provider>
   );
 }
 export function Handle({
   drag,
   label,
+  ghost,
+  className = "handle",
+  disabled = false,
+  onClick,
   children,
 }: {
   drag: Drag;
   label: string;
+  ghost?: string;
+  className?: string;
+  disabled?: boolean;
+  onClick?: () => void;
   children: ReactNode;
 }) {
-  const d = useDraggable({ id: JSON.stringify(drag), data: { drag, label } });
+  const d = useDraggable({
+    id: JSON.stringify(drag),
+    data: { drag, label, ghost },
+    disabled,
+  });
   return (
     <button
       ref={d.setNodeRef}
-      className="handle"
+      type="button"
+      className={className}
       title={label}
       aria-label={label}
+      onClick={onClick}
       {...d.attributes}
       {...d.listeners}
     >
@@ -150,11 +186,18 @@ export function Handle({
   );
 }
 export function useTarget(i: number, j?: number) {
+  const chainSrc = useContext(ChainDragContext);
   const d = useDroppable({
     id: i + "-" + j,
     data: { i, j: j ?? 0, fx: j !== undefined },
   });
-  return { ref: d.setNodeRef, "data-over": d.isOver || undefined };
+  const isChainDrag = j === undefined && chainSrc !== null;
+  const isChainOver = isChainDrag && chainSrc !== i && d.isOver;
+  return {
+    ref: d.setNodeRef,
+    "data-over": (!isChainDrag && d.isOver) || undefined,
+    "data-chain-over": isChainOver || undefined,
+  };
 }
 export function useDropSide(i: number): DropSide | undefined {
   const indicator = useContext(DropContext);

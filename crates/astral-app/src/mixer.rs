@@ -1,4 +1,4 @@
-use crate::{autostart, console::*};
+use crate::{autostart, bindings::*, console::*, scenes};
 use astral_plugin_host::{
     PluginInfo,
     preset::*,
@@ -8,16 +8,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-    menu::MenuBuilder,
+    menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
+const TRAY_ID: &str = "main";
+const SCENE_MENU_PREFIX: &str = "scene:";
 
 struct Console {
     mixer_open: bool,
@@ -27,9 +29,16 @@ struct Console {
     index: Vec<PluginInfo>,
     editing: Option<(u32, usize)>,
     last_session_path: Option<PathBuf>,
+    scenes_dir: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    bindings_path: Option<PathBuf>,
+    bindings: BindingsStore,
+    learning: Option<BindingTarget>,
     dirty_since: Option<Instant>,
 }
 type Shared = Mutex<Console>;
+type ManagedHotkeys = Mutex<Option<HotkeyManager>>;
+type ManagedMidi = Mutex<Option<MidiManager>>;
 type Reply = std::result::Result<(), String>;
 
 #[derive(Deserialize)]
@@ -47,11 +56,13 @@ enum Action {
     Disconnect(usize, usize),
     File(PathBuf, Option<usize>),
     Monitor,
+    AddInput,
     AddBus,
     AddOutput,
     DeleteBus(usize),
     Rename(usize, String),
     Pin(usize, bool),
+    ChannelColor(usize, Option<String>),
     Device(usize, Device),
     InputDevice(usize, Option<String>),
     OutputDevice(usize, Option<String>),
@@ -66,6 +77,175 @@ enum Action {
     Scan(Vec<PathBuf>),
 }
 impl Console {
+    fn persist_bindings(&self) {
+        if let Some(path) = &self.bindings_path
+            && let Err(err) = self.bindings.save(path)
+        {
+            eprintln!("Bindings save failed ({}): {err}", path.display());
+        }
+    }
+
+    fn binding_action_for_target(
+        &self,
+        target: &BindingTarget,
+        value: Option<u8>,
+    ) -> Option<Action> {
+        let s = &self.session;
+        match target {
+            BindingTarget::ChannelMute(i) => {
+                let c = s.channels.get(*i)?;
+                Some(Action::Fader(*i, None, c.gain, !c.mute))
+            }
+            BindingTarget::ChannelSolo(i) => {
+                let c = s.channels.get(*i)?;
+                if c.role == Role::Output {
+                    return None;
+                }
+                Some(Action::Solo(*i, !c.solo))
+            }
+            BindingTarget::ChannelFader(i) => {
+                let c = s.channels.get(*i)?;
+                let cc = value?;
+                Some(Action::Fader(*i, None, midi_cc_to_fader(cc), c.mute))
+            }
+            BindingTarget::ChannelPan(i) => {
+                s.channels.get(*i)?;
+                let cc = value?;
+                Some(Action::Pan(*i, midi_cc_to_pan(cc)))
+            }
+            BindingTarget::SendMute(i, j) => {
+                let send = s.channels.get(*i)?.sends.get(*j)?;
+                Some(Action::Fader(*i, Some(*j), send.gain, !send.mute))
+            }
+            BindingTarget::SendLevel(i, j) => {
+                let send = s.channels.get(*i)?.sends.get(*j)?;
+                let cc = value?;
+                Some(Action::Fader(*i, Some(*j), midi_cc_to_fader(cc), send.mute))
+            }
+            BindingTarget::InsertBypass(i, j) => {
+                let slot = s.channels.get(*i)?.chain.slots.get(*j)?;
+                Some(Action::Mix(*i, *j, slot.wet_dry, !slot.bypass))
+            }
+            BindingTarget::InsertWet(i, j) => {
+                let slot = s.channels.get(*i)?.chain.slots.get(*j)?;
+                let cc = value?;
+                Some(Action::Mix(*i, *j, midi_cc_to_wet(cc), slot.bypass))
+            }
+            BindingTarget::ToggleMonitor => Some(Action::Monitor),
+            BindingTarget::ToggleSafetyLimiter => {
+                Some(Action::SafetyLimiter(!self.settings.safety_limiter))
+            }
+            BindingTarget::LoadScene(_) => None,
+        }
+    }
+
+    fn persist_settings(&self) {
+        if let Some(path) = &self.settings_path
+            && let Err(err) = self.settings.save(path)
+        {
+            eprintln!("Settings save failed ({}): {err}", path.display());
+        }
+    }
+
+    fn list_scenes(&self) -> std::result::Result<Vec<String>, String> {
+        let Some(dir) = &self.scenes_dir else {
+            return Ok(Vec::new());
+        };
+        scenes::list_scenes(dir)
+    }
+
+    fn save_scene(&mut self, name: &str) -> Result<String> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let dir = self
+            .scenes_dir
+            .as_deref()
+            .ok_or("Scenes directory unavailable")?;
+        let bytes = self.audio.encode_session(&self.session)?;
+        let clean = scenes::save_scene(dir, name, &bytes)?;
+        self.settings.active_scene = Some(clean.clone());
+        self.persist_settings();
+        Ok(clean)
+    }
+
+    fn create_empty_scene(&mut self, name: &str) -> Result<String> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let dir = self
+            .scenes_dir
+            .as_deref()
+            .ok_or("Scenes directory unavailable")?;
+        // Encode with a default Audio map so prior virtual-device metadata never leaks.
+        let bytes = Audio::default().encode_session(&empty_session())?;
+        let clean = scenes::save_scene(dir, name, &bytes)?;
+        self.load_scene(&clean)
+    }
+
+    fn load_scene(&mut self, name: &str) -> Result<String> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let dir = self
+            .scenes_dir
+            .as_deref()
+            .ok_or("Scenes directory unavailable")?;
+        let (clean, path) = scenes::existing_scene_path(dir, name)?;
+        self.audio
+            .load(&mut self.session, None, &path, &self.index)?;
+        if self.audio.live.is_none() {
+            self.audio.refresh_offline_missing(&self.session);
+        }
+        self.settings.active_scene = Some(clean.clone());
+        self.persist_settings();
+        self.mark_dirty();
+        Ok(clean)
+    }
+
+    fn duplicate_fx_chain(&mut self, src_idx: usize, dst_idx: usize) -> Result<usize> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        if src_idx == dst_idx {
+            return Ok(0);
+        }
+        let Some(src) = self.session.channels.get(src_idx) else {
+            return Ok(0);
+        };
+        if src_idx >= self.session.channels.len() || dst_idx >= self.session.channels.len() {
+            return Ok(0);
+        }
+        if src.chain.slots.is_empty() {
+            return Ok(0);
+        }
+        let cloned = src.chain.slots.clone();
+        let count = cloned.len();
+        self.session.channels[dst_idx].chain.slots.extend(cloned);
+        self.audio
+            .refresh(&mut self.session, &self.index, &[dst_idx])?;
+        self.mark_dirty();
+        Ok(count)
+    }
+
+    fn delete_scene(&mut self, name: &str) -> Result<String> {
+        let dir = self
+            .scenes_dir
+            .as_deref()
+            .ok_or("Scenes directory unavailable")?;
+        let clean = scenes::delete_scene(dir, name)?;
+        if self
+            .settings
+            .active_scene
+            .as_deref()
+            .is_some_and(|active| active.eq_ignore_ascii_case(&clean))
+        {
+            self.settings.active_scene = None;
+            self.persist_settings();
+        }
+        Ok(clean)
+    }
+
     fn mark_dirty(&mut self) {
         if self.last_session_path.is_some() {
             self.dirty_since = Some(Instant::now());
@@ -118,6 +298,7 @@ impl Console {
                     "input_missing": self.audio.missing_inputs.contains(&c.id),
                     "output_device": c.output_device,
                     "output_missing": self.audio.missing_outputs.contains(&c.id),
+                    "color": c.color,
                     "sends": c.sends, "slots": slots,
                     "device": self.audio.devices.get(&c.id).cloned().unwrap_or_default()
                 })
@@ -141,7 +322,8 @@ impl Console {
             "rate": self.audio.live.as_ref().map(|l| l.sample_rate),
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
-            "safety_limiter": self.settings.safety_limiter
+            "safety_limiter": self.settings.safety_limiter,
+            "active_scene": self.settings.active_scene
         })
     }
 
@@ -157,7 +339,8 @@ impl Console {
             if !deleting_edited
                 && matches!(
                     action,
-                    Action::AddBus
+                    Action::AddInput
+                        | Action::AddBus
                         | Action::AddOutput
                         | Action::DeleteBus(_)
                         | Action::InputDevice(..)
@@ -205,6 +388,7 @@ impl Console {
             | Action::Pan(i, _)
             | Action::Mode(i, _)
             | Action::Pin(i, _)
+            | Action::ChannelColor(i, _)
             | Action::DeleteBus(i)
             | Action::Rename(i, _)
             | Action::InputDevice(i, _)
@@ -234,6 +418,17 @@ impl Console {
             }
             Action::Pin(i, pinned) => {
                 s.channels[i].pinned_right = pinned;
+            }
+            Action::ChannelColor(i, color) => {
+                let next = match color.as_deref() {
+                    None | Some("") => None,
+                    Some(raw) => {
+                        let valid =
+                            sanitize_channel_color(Some(raw)).ok_or("Invalid channel color")?;
+                        Some(valid)
+                    }
+                };
+                s.channels[i].color = next;
             }
             Action::InputDevice(i, device_id) => {
                 let c = &mut s.channels[i];
@@ -421,7 +616,7 @@ impl Console {
                     self.audio.start(s)?;
                 }
             }
-            Action::AddBus | Action::AddOutput => {
+            Action::AddInput | Action::AddBus | Action::AddOutput => {
                 let id = s
                     .channels
                     .iter()
@@ -431,6 +626,7 @@ impl Console {
                     .checked_add(1)
                     .ok_or("No free channel ID")?;
                 let (role, prefix) = match action {
+                    Action::AddInput => (Role::Input, "Input"),
                     Action::AddOutput => (Role::Output, "Output"),
                     _ => (Role::Group, "Bus"),
                 };
@@ -445,13 +641,18 @@ impl Console {
             Action::DeleteBus(i) => {
                 match s.channels[i].role {
                     Role::Group => {}
+                    Role::Input => {
+                        let inputs = s.channels.iter().filter(|c| c.role == Role::Input);
+                        if inputs.count() <= 1 {
+                            return Err("Cannot delete the last Input channel".into());
+                        }
+                    }
                     Role::Output => {
                         let outputs = s.channels.iter().filter(|c| c.role == Role::Output);
                         if outputs.count() <= 1 {
                             return Err("Cannot delete the last Output bus".into());
                         }
                     }
-                    Role::Input => return Err("Only Bus and Output channels can be deleted".into()),
                 }
                 if s.channels.len() <= 1 {
                     return Err("Cannot delete the last channel".into());
@@ -492,6 +693,10 @@ impl Console {
                     return Err("Expected .json or .astral".into());
                 }
                 self.audio.load(s, target, &path, &self.index)?;
+                if target.is_none() {
+                    self.settings.active_scene = None;
+                    self.persist_settings();
+                }
             }
             Action::Drop(Drag::Channel(from), to, side) => {
                 move_channel(s, from, to, side != 0);
@@ -559,6 +764,220 @@ fn notify(app: &AppHandle, error: Option<String>) {
         let _ = w.emit("changed", error);
     }
 }
+fn emit_bindings(app: &AppHandle) {
+    let payload = {
+        let c = locked(app);
+        json!({
+            "midi_input": c.bindings.midi_input,
+            "bindings": c.bindings.bindings,
+            "learning": c.learning,
+        })
+    };
+    if let Some(w) = app.get_webview_window("mixer") {
+        let _ = w.emit("bindings-changed", payload);
+    }
+}
+fn sync_hotkeys(app: &AppHandle, bindings: &[Binding]) -> Vec<String> {
+    let guard = app
+        .state::<ManagedHotkeys>()
+        .inner()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard
+        .as_ref()
+        .map(|mgr| mgr.sync(bindings))
+        .unwrap_or_default()
+}
+fn configure_midi(app: &AppHandle, selected: Option<&str>) {
+    let mut guard = app
+        .state::<ManagedMidi>()
+        .inner()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(mgr) = guard.as_mut() {
+        mgr.configure(selected);
+    }
+}
+fn dispatch_binding_target(app: &AppHandle, target: BindingTarget, value: Option<u8>) {
+    if let BindingTarget::LoadScene(name) = target {
+        let error = load_scene_and_sync(app, &name).err();
+        if let Some(err) = &error
+            && app.get_webview_window("mixer").is_none()
+        {
+            eprintln!("Scene load failed ({name}): {err}");
+        }
+        notify(app, error);
+        return;
+    }
+    let (action, result, wake) = {
+        let mut c = locked(app);
+        if c.learning.is_some() {
+            return;
+        }
+        let Some(action) = c.binding_action_for_target(&target, value) else {
+            return;
+        };
+        let result = c.apply(action).map_err(|e| e.to_string());
+        (true, result, c.dirty_since.is_some())
+    };
+    if !action {
+        return;
+    }
+    if wake {
+        wake_service(app);
+    }
+    notify(app, result.err());
+}
+fn handle_midi_event(app: &AppHandle, event: MidiEvent) {
+    let (captured, targets) = {
+        let mut c = locked(app);
+        if let Some(target) = c.learning.take() {
+            let label = format_midi_label(event.channel, event.kind, event.number);
+            let trigger = BindingTrigger::Midi {
+                device: Some(event.device),
+                channel: event.channel,
+                kind: event.kind,
+                number: event.number,
+                label,
+            };
+            c.bindings.set_binding(target, trigger);
+            c.persist_bindings();
+            (true, Vec::new())
+        } else {
+            let matched: Vec<BindingTarget> = c
+                .bindings
+                .bindings
+                .iter()
+                .filter(|b| midi_trigger_matches(&b.trigger, &event))
+                .filter(|b| match b.target {
+                    BindingTarget::ChannelFader(_)
+                    | BindingTarget::ChannelPan(_)
+                    | BindingTarget::SendLevel(_, _)
+                    | BindingTarget::InsertWet(_, _) => event.kind == MidiKind::Cc,
+                    _ => midi_is_toggle_on(event.kind, event.value),
+                })
+                .map(|b| b.target.clone())
+                .collect();
+            (false, matched)
+        }
+    };
+    if captured {
+        emit_bindings(app);
+        return;
+    }
+    for target in targets {
+        dispatch_binding_target(app, target, Some(event.value));
+    }
+}
+#[tauri::command]
+fn list_bindings(app: AppHandle) -> Value {
+    let c = locked(&app);
+    json!({
+        "midi_input": c.bindings.midi_input,
+        "bindings": c.bindings.bindings,
+        "learning": c.learning,
+    })
+}
+#[tauri::command]
+fn set_binding(app: AppHandle, target: BindingTarget, trigger: BindingTrigger) -> Reply {
+    let is_hotkey = matches!(trigger, BindingTrigger::Hotkey { .. });
+    let hotkey_label = match &trigger {
+        BindingTrigger::Hotkey { label, .. } => Some(label.clone()),
+        BindingTrigger::Midi { .. } => None,
+    };
+    let (previous, snapshot) = {
+        let mut c = locked(&app);
+        let prev = c
+            .bindings
+            .bindings
+            .iter()
+            .find(|b| b.target == target)
+            .cloned();
+        c.learning = None;
+        c.bindings.set_binding(target.clone(), trigger);
+        c.persist_bindings();
+        (prev, c.bindings.bindings.clone())
+    };
+    if is_hotkey {
+        let conflicts = sync_hotkeys(&app, &snapshot);
+        if let Some(conflict) = hotkey_label
+            .as_deref()
+            .and_then(|label| conflicts.into_iter().find(|msg| msg.contains(label)))
+        {
+            let restored = {
+                let mut c = locked(&app);
+                if let Some(prev) = previous {
+                    c.bindings.set_binding(prev.target, prev.trigger);
+                } else {
+                    c.bindings.remove_binding(&target);
+                }
+                c.persist_bindings();
+                c.bindings.bindings.clone()
+            };
+            sync_hotkeys(&app, &restored);
+            emit_bindings(&app);
+            return Err(conflict);
+        }
+    }
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn remove_binding(app: AppHandle, target: BindingTarget) -> Reply {
+    let snapshot = {
+        let mut c = locked(&app);
+        c.bindings.remove_binding(&target);
+        c.persist_bindings();
+        c.bindings.bindings.clone()
+    };
+    sync_hotkeys(&app, &snapshot);
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn clear_all_bindings(app: AppHandle) -> Reply {
+    {
+        let mut c = locked(&app);
+        c.learning = None;
+        c.bindings.clear_all();
+        c.persist_bindings();
+    }
+    sync_hotkeys(&app, &[]);
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn list_midi_inputs() -> Vec<String> {
+    crate::bindings::list_midi_inputs()
+}
+#[tauri::command]
+fn set_midi_input(app: AppHandle, name: Option<String>) -> Reply {
+    let normalized = match name.as_deref() {
+        Some("__all__") | None => None,
+        Some("") => Some(String::new()),
+        Some(other) => Some(other.to_owned()),
+    };
+    {
+        let mut c = locked(&app);
+        c.bindings.midi_input = normalized.clone();
+        c.persist_bindings();
+    }
+    configure_midi(&app, normalized.as_deref());
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn start_binding_learn(app: AppHandle, target: BindingTarget) -> Reply {
+    locked(&app).learning = Some(target);
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn cancel_binding_learn(app: AppHandle) -> Reply {
+    locked(&app).learning = None;
+    emit_bindings(&app);
+    Ok(())
+}
 fn flush_session(app: &AppHandle) {
     let pending = locked(app).take_autosave(true);
     if let Some((path, bytes)) = pending
@@ -582,15 +1001,123 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Reply {
     c.settings.start_with_windows = enabled;
     c.settings.persist().map_err(|e| e.to_string())
 }
+fn build_tray_menu(
+    app: &AppHandle,
+    scenes: &[String],
+    active: Option<&str>,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let mut sub = SubmenuBuilder::new(app, "Scenes");
+    if scenes.is_empty() {
+        let empty = MenuItemBuilder::with_id("scene_empty", "No saved scenes")
+            .enabled(false)
+            .build(app)?;
+        sub = sub.item(&empty);
+    } else {
+        for name in scenes {
+            let item = CheckMenuItemBuilder::with_id(format!("{SCENE_MENU_PREFIX}{name}"), name)
+                .checked(active.is_some_and(|a| a.eq_ignore_ascii_case(name)))
+                .build(app)?;
+            sub = sub.item(&item);
+        }
+    }
+    let scenes_menu = sub.build()?;
+    MenuBuilder::new(app)
+        .text("show", "Show Mixer")
+        .text("monitor", "Monitor Toggle")
+        .separator()
+        .item(&scenes_menu)
+        .separator()
+        .text("quit", "Quit")
+        .build()
+}
+fn refresh_tray_menu(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let (scenes, active) = {
+        let c = locked(app);
+        (
+            c.list_scenes().unwrap_or_default(),
+            c.settings.active_scene.clone(),
+        )
+    };
+    if let Ok(menu) = build_tray_menu(app, &scenes, active.as_deref()) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+fn load_scene_and_sync(app: &AppHandle, name: &str) -> std::result::Result<(), String> {
+    let (result, wake) = {
+        let mut c = locked(app);
+        let result = c.load_scene(name).map(|_| ()).map_err(|e| e.to_string());
+        (result, c.dirty_since.is_some())
+    };
+    if result.is_ok() {
+        flush_session(app);
+    }
+    if wake {
+        wake_service(app);
+    }
+    refresh_tray_menu(app);
+    result
+}
+#[tauri::command]
+fn list_scenes(app: AppHandle) -> std::result::Result<Vec<String>, String> {
+    locked(&app).list_scenes()
+}
+#[tauri::command]
+fn save_scene(app: AppHandle, name: String) -> Reply {
+    let result = locked(&app)
+        .save_scene(&name)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    refresh_tray_menu(&app);
+    result
+}
+#[tauri::command]
+fn create_empty_scene(app: AppHandle, name: String) -> Reply {
+    let (result, wake) = {
+        let mut c = locked(&app);
+        let result = c
+            .create_empty_scene(&name)
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        (result, c.dirty_since.is_some())
+    };
+    if result.is_ok() {
+        flush_session(&app);
+    }
+    if wake {
+        wake_service(&app);
+    }
+    refresh_tray_menu(&app);
+    result
+}
+#[tauri::command]
+fn load_scene(app: AppHandle, name: String) -> Reply {
+    load_scene_and_sync(&app, &name)
+}
+#[tauri::command]
+fn delete_scene(app: AppHandle, name: String) -> Reply {
+    let result = locked(&app)
+        .delete_scene(&name)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    refresh_tray_menu(&app);
+    result
+}
 #[tauri::command]
 fn change(app: AppHandle, action: Action) -> Reply {
     let monitor = matches!(action, Action::Monitor);
+    let loaded_file = matches!(action, Action::File(_, None));
     let mut c = locked(&app);
     let result = c.apply(action).map_err(|e| e.to_string());
     let wake = monitor || c.dirty_since.is_some();
     drop(c);
     if wake {
         wake_service(&app);
+    }
+    if loaded_file && result.is_ok() {
+        refresh_tray_menu(&app);
     }
     result
 }
@@ -644,6 +1171,33 @@ fn set_channel_output(app: AppHandle, i: usize, device_id: Option<String>) -> Re
     let mut c = locked(&app);
     let result = c
         .apply(Action::OutputDevice(i, device_id))
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
+fn set_channel_color(app: AppHandle, i: usize, color: Option<String>) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .apply(Action::ChannelColor(i, color))
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
+fn duplicate_fx_chain(app: AppHandle, src_idx: usize, dst_idx: usize) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .duplicate_fx_chain(src_idx, dst_idx)
+        .map(|_| ())
         .map_err(|e| e.to_string());
     let wake = c.dirty_since.is_some();
     drop(c);
@@ -838,16 +1392,34 @@ fn service(app: AppHandle) {
     }
 }
 pub fn run(start_minimized: bool) -> Result {
-    let settings = Settings::read()?;
+    let mut settings = Settings::read()?;
     let index = settings.scan();
-    let last_session_path = Settings::config_dir()
-        .ok()
-        .map(|dir| dir.join("last_session.json"));
+    let config_dir = Settings::config_dir().ok();
+    let last_session_path = config_dir.as_ref().map(|dir| dir.join("last_session.json"));
+    let scenes_dir = config_dir.as_ref().map(|dir| dir.join("scenes"));
+    let settings_path = config_dir.as_ref().map(|dir| dir.join("settings.json"));
+    let bindings_path = config_dir.as_ref().map(|dir| dir.join("bindings.json"));
+    let bindings = bindings_path
+        .as_deref()
+        .map(BindingsStore::load)
+        .unwrap_or_default();
+    let initial_bindings = bindings.bindings.clone();
+    let initial_midi = bindings.midi_input.clone();
+    if let (Some(dir), Some(active)) = (scenes_dir.as_deref(), settings.active_scene.as_deref())
+        && scenes::existing_scene_path(dir, active).is_err()
+    {
+        settings.active_scene = None;
+    }
     let (session, mut audio) = last_session_path.as_deref().map_or_else(
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
     audio.safety_limiter = settings.safety_limiter;
+    let initial_scenes = scenes_dir
+        .as_deref()
+        .and_then(|dir| scenes::list_scenes(dir).ok())
+        .unwrap_or_default();
+    let initial_active = settings.active_scene.clone();
     let console = Console {
         index,
         settings,
@@ -856,10 +1428,17 @@ pub fn run(start_minimized: bool) -> Result {
         editing: None,
         mixer_open: false,
         last_session_path,
+        scenes_dir,
+        settings_path,
+        bindings_path,
+        bindings,
+        learning: None,
         dirty_since: None,
     };
     tauri::Builder::default()
         .manage(Mutex::new(console))
+        .manage(Mutex::new(None::<HotkeyManager>))
+        .manage(Mutex::new(None::<MidiManager>))
         .invoke_handler(tauri::generate_handler![
             get_state_snapshot,
             get_autostart,
@@ -868,6 +1447,21 @@ pub fn run(start_minimized: bool) -> Result {
             set_channel_input,
             list_output_devices,
             set_channel_output,
+            set_channel_color,
+            list_scenes,
+            save_scene,
+            create_empty_scene,
+            load_scene,
+            delete_scene,
+            list_bindings,
+            set_binding,
+            remove_binding,
+            clear_all_bindings,
+            list_midi_inputs,
+            set_midi_input,
+            start_binding_learn,
+            cancel_binding_learn,
+            duplicate_fx_chain,
             change,
             set_channel_mode,
             edit,
@@ -879,13 +1473,28 @@ pub fn run(start_minimized: bool) -> Result {
                 .name("mixer-control".into())
                 .spawn(move || service(handle))?;
             app.manage(worker.thread().clone());
-            let menu = MenuBuilder::new(app)
-                .text("show", "Show Mixer")
-                .text("monitor", "Monitor Toggle")
-                .separator()
-                .text("quit", "Quit")
-                .build()?;
-            TrayIconBuilder::new()
+            let hk_handle = app.handle().clone();
+            let hotkeys = HotkeyManager::start(Arc::new(move |target| {
+                dispatch_binding_target(&hk_handle, target, None);
+            }));
+            for conflict in hotkeys.sync(&initial_bindings) {
+                eprintln!("{conflict}");
+            }
+            *app.state::<ManagedHotkeys>()
+                .inner()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(hotkeys);
+            let midi_handle = app.handle().clone();
+            let mut midi = MidiManager::start(Arc::new(move |event| {
+                handle_midi_event(&midi_handle, event);
+            }));
+            midi.configure(initial_midi.as_deref());
+            *app.state::<ManagedMidi>()
+                .inner()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(midi);
+            let menu = build_tray_menu(app.handle(), &initial_scenes, initial_active.as_deref())?;
+            TrayIconBuilder::with_id(TRAY_ID)
                 .icon(
                     app.default_window_icon()
                         .ok_or("Missing tray icon")?
@@ -894,22 +1503,45 @@ pub fn run(start_minimized: bool) -> Result {
                 .tooltip("AstralAudio")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        let _ = show(app);
-                    }
-                    "monitor" => {
-                        let error = change(app.clone(), Action::Monitor).err();
-                        notify(app, error);
-                    }
-                    "quit" => {
-                        flush_session(app);
-                        if let Some(live) = locked(app).audio.live.take() {
-                            let _ = live.stop();
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if let Some(name) = id.strip_prefix(SCENE_MENU_PREFIX) {
+                        let error = load_scene_and_sync(app, name).err();
+                        if let Some(err) = &error
+                            && app.get_webview_window("mixer").is_none()
+                        {
+                            eprintln!("Scene load failed ({name}): {err}");
                         }
-                        app.exit(0);
+                        notify(app, error);
+                        return;
                     }
-                    _ => (),
+                    match id {
+                        "show" => {
+                            let _ = show(app);
+                        }
+                        "monitor" => {
+                            let error = change(app.clone(), Action::Monitor).err();
+                            notify(app, error);
+                        }
+                        "quit" => {
+                            flush_session(app);
+                            app.state::<ManagedHotkeys>()
+                                .inner()
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .take();
+                            app.state::<ManagedMidi>()
+                                .inner()
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .take();
+                            if let Some(live) = locked(app).audio.live.take() {
+                                let _ = live.stop();
+                            }
+                            app.exit(0);
+                        }
+                        _ => (),
+                    }
                 })
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
@@ -938,6 +1570,16 @@ pub fn run(start_minimized: bool) -> Result {
             }
             RunEvent::Exit => {
                 flush_session(app);
+                app.state::<ManagedHotkeys>()
+                    .inner()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                app.state::<ManagedMidi>()
+                    .inner()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
             }
             _ => {}
         });
@@ -957,8 +1599,302 @@ mod tests {
             editing: None,
             mixer_open: false,
             last_session_path: None,
+            scenes_dir: None,
+            settings_path: None,
+            bindings_path: None,
+            bindings: BindingsStore::default(),
+            learning: None,
             dirty_since: None,
         }
+    }
+
+    #[test]
+    fn duplicate_fx_chain_copies_state_preserves_source_and_ignores_invalid() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-dup-fx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.astral");
+
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+
+        let mut vst_slot = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Vst3,
+            name: "Comp".into(),
+            vendor: "Test".into(),
+            id: "vst3.comp".into(),
+            path: "Comp.vst3".into(),
+        });
+        vst_slot.bypass = true;
+        vst_slot.wet_dry = 0.42;
+        vst_slot.component_state = Some(vec![1, 2, 3, 250]);
+        vst_slot.controller_state = Some(vec![9, 8, 7]);
+
+        let mut clap_slot = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Clap,
+            name: "Reverb".into(),
+            vendor: "Test".into(),
+            id: "org.test.reverb".into(),
+            path: "Reverb.clap".into(),
+        });
+        clap_slot.bypass = false;
+        clap_slot.wet_dry = 0.25;
+        clap_slot.state = Some(vec![42, 0, 255]);
+
+        let mut existing_slot = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Clap,
+            name: "Limiter".into(),
+            vendor: "Test".into(),
+            id: "org.test.limiter".into(),
+            path: "Limiter.clap".into(),
+        });
+        existing_slot.wet_dry = 0.8;
+
+        c.session.channels[0]
+            .chain
+            .slots
+            .extend([vst_slot.clone(), clap_slot.clone()]);
+        c.session.channels[1]
+            .chain
+            .slots
+            .push(existing_slot.clone());
+
+        // Self-drop, out-of-bounds, and empty-source drops are safe no-ops.
+        assert_eq!(c.duplicate_fx_chain(0, 0)?, 0);
+        assert_eq!(c.duplicate_fx_chain(0, 99)?, 0);
+        assert_eq!(c.duplicate_fx_chain(99, 0)?, 0);
+        assert_eq!(c.duplicate_fx_chain(2, 1)?, 0); // channel 2 has an empty chain
+        assert_eq!(
+            c.session.channels[1].chain.slots,
+            vec![existing_slot.clone()]
+        );
+        assert!(c.dirty_since.is_none());
+
+        // Duplicating appends full cloned slots to target without altering source.
+        assert_eq!(c.duplicate_fx_chain(0, 1)?, 2);
+        assert!(c.dirty_since.is_some());
+        assert_eq!(
+            c.session.channels[0].chain.slots,
+            vec![vst_slot.clone(), clap_slot.clone()]
+        );
+        assert_eq!(
+            c.session.channels[1].chain.slots,
+            vec![existing_slot, vst_slot.clone(), clap_slot.clone()]
+        );
+
+        // Save/load round-trip preserves duplicated state independently.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(restored.channels[1].chain.slots[1], vst_slot);
+        assert_eq!(restored.channels[1].chain.slots[2], clap_slot);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn channel_color_persists_defaults_and_rejects_invalid() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-color-{}.astral", std::process::id()));
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+
+        assert_eq!(c.snapshot()["channels"][0]["color"], Value::Null);
+
+        // Valid color (case-insensitive) normalizes, exposes in snapshot, and marks dirty.
+        c.apply(Action::ChannelColor(0, Some("#4a7ba7".into())))?;
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.snapshot()["channels"][0]["color"], "#4A7BA7");
+
+        // Invalid color strings are rejected without mutating state.
+        assert!(
+            c.apply(Action::ChannelColor(0, Some("#ff00ff".into())))
+                .is_err()
+        );
+        assert!(
+            c.apply(Action::ChannelColor(0, Some("red".into())))
+                .is_err()
+        );
+        assert_eq!(c.session.channels[0].color.as_deref(), Some("#4A7BA7"));
+
+        // Save/load round-trip preserves valid color.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(restored.channels[0].color.as_deref(), Some("#4A7BA7"));
+        assert_eq!(restored.channels[1].color, None);
+
+        // Clearing via None or empty string resets to monochrome default.
+        c.apply(Action::ChannelColor(0, Some(String::new())))?;
+        assert_eq!(c.snapshot()["channels"][0]["color"], Value::Null);
+
+        // Legacy preset without `color` defaults to None; invalid hex sanitizes to None.
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        if let Some(obj) = json["channels"][0].as_object_mut() {
+            obj.remove("color");
+        }
+        json["channels"][1]["color"] = json!("url(bad)");
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let legacy = SessionPreset::load(&path)?;
+        assert_eq!(legacy.channels[0].color, None);
+        assert_eq!(legacy.channels[1].color, None);
+
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn create_empty_scene_persists_loads_and_validates() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-empty-scene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenes_dir = dir.join("scenes");
+        let settings_path = dir.join("settings.json");
+
+        let mut c = offline();
+        c.scenes_dir = Some(scenes_dir.clone());
+        c.last_session_path = Some(dir.join("last_session.json"));
+        c.settings_path = Some(settings_path);
+        c.settings.safety_limiter = false;
+        c.audio.safety_limiter = false;
+
+        // Dirty the active session including channel id=1 metadata.
+        c.apply(Action::ChannelColor(0, Some("#4A7BA7".into())))?;
+        c.apply(Action::Solo(0, true))?;
+        c.apply(Action::Pan(0, 0.5))?;
+        c.apply(Action::InputDevice(
+            0,
+            Some("__nonexistent_empty_mic__".into()),
+        ))?;
+        c.apply(Action::AddBus)?;
+        c.audio.devices.insert(
+            1,
+            Device {
+                expose_as_virtual_device: true,
+                virtual_device_name: Some("Stale".into()),
+            },
+        );
+        c.dirty_since = None;
+
+        // Invalid names are rejected without changing session or active_scene.
+        let before = c.session.clone();
+        assert!(c.create_empty_scene("   ").is_err());
+        assert!(c.create_empty_scene("../escape").is_err());
+        assert_eq!(c.session, before);
+        assert_eq!(c.settings.active_scene, None);
+        assert!(c.list_scenes()?.is_empty());
+
+        // Valid empty scene writes, loads, preserves global settings, and clears prior state.
+        let name = c.create_empty_scene("Blank")?;
+        assert_eq!(name, "Blank");
+        assert_eq!(c.settings.active_scene.as_deref(), Some("Blank"));
+        assert_eq!(c.list_scenes()?, vec!["Blank"]);
+        assert!(c.dirty_since.is_some());
+        assert!(!c.settings.safety_limiter);
+        assert!(!c.audio.safety_limiter);
+        assert!(c.audio.missing_inputs.is_empty());
+        assert!(c.audio.missing_outputs.is_empty());
+        assert!(
+            c.audio
+                .devices
+                .values()
+                .all(|d| !d.expose_as_virtual_device && d.virtual_device_name.is_none())
+        );
+
+        let persisted = SessionPreset::load(&scenes_dir.join("Blank.json"))?;
+        assert_eq!(persisted, c.session);
+        assert_eq!(persisted.channels.len(), 1);
+        let master = &persisted.channels[0];
+        assert_eq!(master.role, Role::Output);
+        assert_eq!(master.name, "Master");
+        assert!(master.chain.slots.is_empty());
+        assert!(master.sends.is_empty());
+        assert_eq!(master.gain, 1.0);
+        assert!(!master.mute);
+        assert!(!master.solo);
+        assert_eq!(master.pan, 0.0);
+        assert_eq!(master.color, None);
+        assert_eq!(master.output_device, None);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn scenes_round_trip_and_delete() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-scenes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenes_dir = dir.join("scenes");
+        let session_path = dir.join("last_session.json");
+        let settings_path = dir.join("settings.json");
+
+        let mut c = offline();
+        c.scenes_dir = Some(scenes_dir.clone());
+        c.last_session_path = Some(session_path);
+        c.settings_path = Some(settings_path.clone());
+
+        assert_eq!(c.list_scenes()?, Vec::<String>::new());
+        assert!(c.save_scene("   ").is_err());
+        assert!(c.save_scene("../escape").is_err());
+        assert!(c.load_scene("missing").is_err());
+
+        // Build scene A with extra Input + Output, devices, solo, pan, and signal_mode.
+        c.apply(Action::AddInput)?;
+        c.apply(Action::AddOutput)?;
+        c.apply(Action::InputDevice(
+            3,
+            Some("__nonexistent_scene_mic__".into()),
+        ))?;
+        c.apply(Action::OutputDevice(
+            4,
+            Some("__nonexistent_scene_hp__".into()),
+        ))?;
+        c.apply(Action::Solo(3, true))?;
+        c.apply(Action::Pan(3, -0.4))?;
+        c.apply(Action::Mode(3, SignalMode::Right))?;
+        c.apply(Action::Mode(0, SignalMode::Mono))?;
+        let scene_a = c.session.clone();
+        c.save_scene("Streaming")?;
+        assert_eq!(c.settings.active_scene.as_deref(), Some("Streaming"));
+        assert_eq!(
+            Settings::load(&settings_path)?.active_scene.as_deref(),
+            Some("Streaming")
+        );
+
+        // Build and save a second scene B so list_scenes sorting is exercised.
+        c.apply(Action::AddBus)?;
+        c.apply(Action::Mode(0, SignalMode::Left))?;
+        c.save_scene("Gaming")?;
+        assert_eq!(c.list_scenes()?, vec!["Gaming", "Streaming"]);
+        assert_eq!(c.snapshot()["active_scene"], "Gaming");
+
+        // Load scene A back and verify every field round-tripped cleanly.
+        c.dirty_since = None;
+        c.load_scene("Streaming")?;
+        assert_eq!(c.session, scene_a);
+        assert_eq!(c.settings.active_scene.as_deref(), Some("Streaming"));
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.snapshot()["channels"][3]["input_missing"], true);
+        assert_eq!(c.snapshot()["channels"][4]["output_missing"], true);
+        assert_eq!(c.snapshot()["channels"][3]["solo"], true);
+        let pan = c.snapshot()["channels"][3]["pan"]
+            .as_f64()
+            .ok_or("missing pan")?;
+        assert!((pan + 0.4).abs() < 1e-6);
+        assert_eq!(c.snapshot()["channels"][3]["signal_mode"], "Right");
+
+        // Deleting the active scene removes the file and clears active_scene.
+        c.delete_scene("Streaming")?;
+        assert_eq!(c.list_scenes()?, vec!["Gaming"]);
+        assert_eq!(c.settings.active_scene, None);
+        assert_eq!(Settings::load(&settings_path)?.active_scene, None);
+        assert!(c.delete_scene("Streaming").is_err());
+
+        // Deleting a non-active scene removes only that file.
+        c.load_scene("Gaming")?;
+        assert_eq!(c.settings.active_scene.as_deref(), Some("Gaming"));
+        c.delete_scene("Gaming")?;
+        assert!(c.list_scenes()?.is_empty());
+        assert_eq!(c.settings.active_scene, None);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]
@@ -1102,6 +2038,89 @@ mod tests {
         assert_eq!(fallback, initial());
 
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn add_persist_and_delete_extra_inputs() -> Result {
+        let path =
+            std::env::temp_dir().join(format!("astral-add-input-{}.astral", std::process::id()));
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+
+        // Single remaining Input cannot be deleted.
+        assert!(c.apply(Action::DeleteBus(0)).is_err());
+
+        // Add two extra Input strips (Input 2 id=4 index=3, Input 3 id=5 index=4).
+        c.apply(Action::AddInput)?;
+        assert!(c.dirty_since.is_some());
+        c.dirty_since = None;
+        c.apply(Action::AddInput)?;
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.session.channels[3].role, Role::Input);
+        assert_eq!(c.session.channels[3].name, "Input 2");
+        assert_eq!(c.session.channels[3].device_label, "Default input");
+        assert_eq!(c.session.channels[3].input_device, None);
+        assert_eq!(c.session.channels[3].signal_mode, SignalMode::Stereo);
+        assert!(!c.session.channels[3].pinned_right);
+        assert_eq!(c.session.channels[4].name, "Input 3");
+
+        // Configure distinct input devices (including offline) and signal modes.
+        c.apply(Action::InputDevice(
+            3,
+            Some("__nonexistent_astral_mic_2__".into()),
+        ))?;
+        c.apply(Action::Mode(3, SignalMode::Left))?;
+        c.apply(Action::InputDevice(4, Some(String::new())))?;
+        c.apply(Action::Mode(4, SignalMode::Mono))?;
+        c.apply(Action::Drop(Drag::Send(3), 2, 0))?; // Input 2 -> Master
+        c.apply(Action::Drop(Drag::Send(4), 1, 0))?; // Input 3 -> Bus 1
+
+        let snap = c.snapshot();
+        assert_eq!(
+            snap["channels"][3]["input_device"],
+            "__nonexistent_astral_mic_2__"
+        );
+        assert_eq!(snap["channels"][3]["input_missing"], true);
+        assert_eq!(snap["channels"][3]["signal_mode"], "Left");
+        assert_eq!(snap["channels"][4]["input_device"], "");
+        assert_eq!(snap["channels"][4]["input_missing"], false);
+        assert_eq!(snap["channels"][4]["signal_mode"], "Mono");
+
+        // Save and reload preserves all Input strips, input_device, and signal_mode.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(restored.channels.len(), 5);
+        assert_eq!(restored.channels[3].role, Role::Input);
+        assert_eq!(
+            restored.channels[3].input_device.as_deref(),
+            Some("__nonexistent_astral_mic_2__")
+        );
+        assert_eq!(restored.channels[3].signal_mode, SignalMode::Left);
+        assert_eq!(restored.channels[4].input_device.as_deref(), Some(""));
+        assert_eq!(restored.channels[4].signal_mode, SignalMode::Mono);
+        std::fs::remove_file(path)?;
+
+        // Deleting Input 2 cleans up its sends and offline flag without disturbing Input 3.
+        c.apply(Action::DeleteBus(3))?;
+        assert_eq!(c.session.channels.len(), 4);
+        assert!(!c.audio.missing_inputs.contains(&4));
+        assert!(c.audio.sends.keys().all(|&(src, dst)| src != 4 && dst != 4));
+        assert!(c.audio.sends.contains_key(&(5, 2)));
+
+        // Deleting original Input (index 0) works while Input 3 remains, then protects the survivor.
+        c.apply(Action::DeleteBus(0))?;
+        let inputs: Vec<_> = c
+            .session
+            .channels
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| ch.role == Role::Input)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(c.session.channels[inputs[0]].id, 5);
+        assert!(c.apply(Action::DeleteBus(inputs[0])).is_err());
         Ok(())
     }
 

@@ -1,5 +1,12 @@
 import { createRoot } from "react-dom/client";
-import { memo, useMemo, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AudioLines,
   FolderOpen,
@@ -14,18 +21,368 @@ import {
 import {
   type Snapshot,
   act,
+  bindingTargetKey,
+  cancelBindingLearn,
   choose,
+  clearAllBindings,
   connect,
+  createEmptyScene,
+  deleteScene,
   fail,
   file,
+  formatBindingTarget,
   getAutostart,
+  keyEventToHotkey,
+  listMidiInputs,
+  listScenes,
+  loadScene,
+  removeBinding,
+  saveScene,
   setAutostart,
+  setBinding,
+  setMidiInput,
+  triggerLabel,
+  useBindings,
   useMixer,
 } from "./model";
 import { Drags, Handle } from "./drag";
-import { ContextMenu } from "./menu";
+import {
+  ContextMenu,
+  bindingMenuItems,
+  isEditableTarget,
+  openMenu,
+} from "./menu";
 import { Strip } from "./strip";
 import "./style.css";
+
+type SidebarTab = "plugins" | "scenes";
+
+function nextEmptySceneName(scenes: string[]): string {
+  const taken = new Set(scenes.map((s) => s.toLowerCase()));
+  if (!taken.has("empty")) return "Empty";
+  let n = 2;
+  while (taken.has(`empty ${n}`)) n += 1;
+  return `Empty ${n}`;
+}
+
+function ScenesPanel({
+  scenes,
+  activeScene,
+  focusSaveNonce,
+  refresh,
+}: {
+  scenes: string[];
+  activeScene: string | null;
+  focusSaveNonce: number;
+  refresh: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const nameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (focusSaveNonce > 0) {
+      nameRef.current?.focus();
+      nameRef.current?.select();
+    }
+  }, [focusSaveNonce]);
+
+  const results = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? scenes.filter((s) => s.toLowerCase().includes(q)) : scenes;
+  }, [scenes, search]);
+
+  async function run(task: () => Promise<void>, clearInput = false) {
+    setBusy(true);
+    setError("");
+    try {
+      await task();
+      if (clearInput) setName("");
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <input
+        type="search"
+        aria-label="Search scenes"
+        placeholder="Search scenes..."
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      <div className="scene-save">
+        <input
+          ref={nameRef}
+          type="text"
+          aria-label="Scene name"
+          placeholder="Scene name..."
+          value={name}
+          disabled={busy}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void run(() => saveScene(name), true);
+            }
+          }}
+        />
+        <div className="scene-save-actions">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(() => saveScene(name), true)}
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            title="Create and load a blank scene with one clean Master output"
+            onClick={() => {
+              const target = name.trim() || nextEmptySceneName(scenes);
+              void run(() => createEmptyScene(target), name.trim().length > 0);
+            }}
+          >
+            New Empty
+          </button>
+        </div>
+      </div>
+      {error && (
+        <p className="scene-error warn" role="alert">
+          {error}
+        </p>
+      )}
+      <div
+        className="library scene-browser"
+        onContextMenu={(e) => {
+          if (isEditableTarget(e.target)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          openMenu(e.clientX, e.clientY, [
+            {
+              kind: "item",
+              label: "New Empty Scene",
+              action: () =>
+                void run(() => createEmptyScene(nextEmptySceneName(scenes))),
+            },
+          ]);
+        }}
+      >
+        {!results.length ? (
+          <p>{scenes.length ? "No matching scenes" : "No saved scenes yet"}</p>
+        ) : (
+          <ul className="scene-list">
+            {results.map((scene) => {
+              const isActive =
+                activeScene !== null &&
+                activeScene.toLowerCase() === scene.toLowerCase();
+              return (
+                <li
+                  key={scene}
+                  className="scene-row"
+                  data-active={isActive || undefined}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openMenu(e.clientX, e.clientY, [
+                      {
+                        kind: "item",
+                        label: "Load Scene",
+                        action: () => void run(() => loadScene(scene)),
+                      },
+                      {
+                        kind: "item",
+                        label: "Overwrite with Current",
+                        action: () => void run(() => saveScene(scene)),
+                      },
+                      ...bindingMenuItems({ LoadScene: scene }),
+                      { kind: "divider" },
+                      {
+                        kind: "item",
+                        label: "Delete Scene",
+                        action: () => void run(() => deleteScene(scene)),
+                      },
+                    ]);
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="scene-load truncate"
+                    disabled={busy}
+                    title={"Load scene " + scene}
+                    aria-current={isActive ? "true" : undefined}
+                    onClick={() => void run(() => loadScene(scene))}
+                  >
+                    <span className="scene-dot" aria-hidden="true" />
+                    <span className="truncate">{scene}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="scene-delete"
+                    disabled={busy}
+                    aria-label={"Delete scene " + scene}
+                    title={"Delete " + scene}
+                    onClick={() => void run(() => deleteScene(scene))}
+                  >
+                    <X />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </>
+  );
+}
+function LearnOverlay() {
+  const { learning } = useBindings();
+  const channels = useMixer().data?.channels ?? [];
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setError("");
+    if (!learning) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (
+        e.key === "Escape" &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey
+      ) {
+        void cancelBindingLearn();
+        return;
+      }
+      const trigger = keyEventToHotkey(e);
+      if (!trigger) return;
+      void setBinding(learning, trigger).catch((err) => setError(String(err)));
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [learning]);
+
+  if (!learning) return null;
+  return (
+    <div
+      className="learn-banner"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Learn hotkey or MIDI binding"
+    >
+      <div className="learn-text">
+        <strong>Press key combo or move MIDI control…</strong>
+        <span>{formatBindingTarget(learning, channels)}</span>
+        {error && (
+          <small className="warn" role="alert">
+            {error}
+          </small>
+        )}
+      </div>
+      <button type="button" onClick={() => void cancelBindingLearn()}>
+        Cancel <kbd>Esc</kbd>
+      </button>
+    </div>
+  );
+}
+
+function BindingsSection() {
+  const { bindings, midi_input } = useBindings();
+  const channels = useMixer().data?.channels ?? [];
+  const [midiDevices, setMidiDevices] = useState<string[]>([]);
+  const refreshMidi = useCallback(() => {
+    void listMidiInputs()
+      .then(setMidiDevices)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshMidi();
+  }, [refreshMidi]);
+  const selected = midi_input === null ? "__all__" : midi_input;
+  const offlineSaved =
+    !!midi_input && midi_input.length > 0 && !midiDevices.includes(midi_input);
+  return (
+    <section className="bindings-section" aria-label="Bindings">
+      <div className="row justify-between bindings-head">
+        <h3>Bindings</h3>
+        {bindings.length > 0 && (
+          <button
+            type="button"
+            className="bindings-clear"
+            onClick={() => void clearAllBindings()}
+          >
+            Clear All
+          </button>
+        )}
+      </div>
+      <label className="midi-row">
+        <span>MIDI Input</span>
+        <select
+          className="input-select"
+          aria-label="MIDI input device"
+          value={selected}
+          onFocus={refreshMidi}
+          onPointerDown={refreshMidi}
+          onChange={(e) => {
+            const v = e.target.value;
+            void setMidiInput(v === "__all__" ? null : v);
+          }}
+        >
+          <option value="__all__">All MIDI Inputs</option>
+          <option value="">None (Disabled)</option>
+          {offlineSaved && (
+            <option value={midi_input!}>{midi_input} (Offline)</option>
+          )}
+          {midiDevices.map((d) => (
+            <option key={d} value={d}>
+              {d}
+            </option>
+          ))}
+        </select>
+      </label>
+      {!bindings.length ? (
+        <p className="binding-empty">
+          No bindings yet. Right-click any control or scene to bind.
+        </p>
+      ) : (
+        <ul className="binding-list">
+          {bindings.map((b) => (
+            <li key={bindingTargetKey(b.target)} className="binding-row">
+              <span className="truncate binding-target">
+                {formatBindingTarget(b.target, channels)}
+              </span>
+              <kbd className="binding-trigger">{triggerLabel(b.trigger)}</kbd>
+              <button
+                type="button"
+                className="binding-delete"
+                aria-label={
+                  "Remove binding for " + formatBindingTarget(b.target, channels)
+                }
+                title="Remove binding"
+                onClick={() => void removeBinding(b.target)}
+              >
+                <X />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 function Settings({ close }: { close: () => void }) {
   const data = useMixer().data!;
@@ -69,12 +426,11 @@ function Settings({ close }: { close: () => void }) {
   return (
     <dialog ref={ref} aria-labelledby="settings" onClose={close}>
       <div className="row justify-between">
-        <h2 id="settings">Plugin settings</h2>
+        <h2 id="settings">Settings</h2>
         <button aria-label="Close settings" onClick={close}>
           <X />
         </button>
       </div>
-      <p>Scan trusted VST3 and CLAP folders only. Scanning runs native code.</p>
       <h3>Startup</h3>
       <label className="setting-toggle">
         <input
@@ -100,7 +456,9 @@ function Settings({ close }: { close: () => void }) {
           <small>Smoothly caps output peaks and zeros NaN/Inf</small>
         </span>
       </label>
+      <BindingsSection />
       <h3>System folders</h3>
+      <p>Scan trusted VST3 and CLAP folders only. Scanning runs native code.</p>
       {data.defaults.map((path) => (
         <p key={path}>{path}</p>
       ))}
@@ -136,8 +494,20 @@ function Settings({ close }: { close: () => void }) {
 }
 const Browser = memo(function Browser({
   plugins,
+  scenes,
+  activeScene,
+  tab,
+  onTab,
+  focusSaveNonce,
+  refreshScenes,
 }: {
   plugins: Snapshot["plugins"];
+  scenes: string[];
+  activeScene: string | null;
+  tab: SidebarTab;
+  onTab: (tab: SidebarTab) => void;
+  focusSaveNonce: number;
+  refreshScenes: () => void;
 }) {
   const [search, set] = useState("");
   const results = useMemo(
@@ -152,36 +522,66 @@ const Browser = memo(function Browser({
     [plugins, search],
   );
   return (
-    <aside aria-label="Plugin browser">
-      <h2>
-        Plugins <small>{results.length}</small>
-      </h2>
-      <input
-        type="search"
-        aria-label="Search plugins"
-        placeholder="Search name, vendor, format"
-        value={search}
-        onChange={(e) => set(e.target.value)}
-      />
-      <div className="library">
-        {!results.length && (
-          <p>
-            {plugins.length
-              ? "No matching plugins"
-              : "Add plugin folders in Settings, then rescan."}
-          </p>
-        )}
-        {results.map((p) => (
-          <Handle key={p.i} drag={{ Plugin: p.i }} label={"Insert " + p.name}>
-            <GripVertical />
-            <span className="min-w-0 truncate">
-              {p.name}
-              <small className="block truncate">{p.vendor}</small>
-            </span>
-            <small className="tag">{p.format.toUpperCase()}</small>
-          </Handle>
-        ))}
+    <aside aria-label={tab === "plugins" ? "Plugin browser" : "Scene browser"}>
+      <div className="sidebar-tabs" role="tablist" aria-label="Sidebar">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "plugins"}
+          onClick={() => onTab("plugins")}
+        >
+          Plugins <small>{plugins.length}</small>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "scenes"}
+          onClick={() => onTab("scenes")}
+        >
+          Scenes <small>{scenes.length}</small>
+        </button>
       </div>
+      {tab === "plugins" ? (
+        <>
+          <input
+            type="search"
+            aria-label="Search plugins"
+            placeholder="Search name, vendor, format"
+            value={search}
+            onChange={(e) => set(e.target.value)}
+          />
+          <div className="library">
+            {!results.length && (
+              <p>
+                {plugins.length
+                  ? "No matching plugins"
+                  : "Add plugin folders in Settings, then rescan."}
+              </p>
+            )}
+            {results.map((p) => (
+              <Handle
+                key={p.i}
+                drag={{ Plugin: p.i }}
+                label={"Insert " + p.name}
+              >
+                <GripVertical />
+                <span className="min-w-0 truncate">
+                  {p.name}
+                  <small className="block truncate">{p.vendor}</small>
+                </span>
+                <small className="tag">{p.format.toUpperCase()}</small>
+              </Handle>
+            ))}
+          </div>
+        </>
+      ) : (
+        <ScenesPanel
+          scenes={scenes}
+          activeScene={activeScene}
+          focusSaveNonce={focusSaveNonce}
+          refresh={refreshScenes}
+        />
+      )}
     </aside>
   );
 });
@@ -228,7 +628,28 @@ function App() {
   const { data, error, message } = useMixer();
   const [prefs, settings] = useState(false);
   const [open, browser] = useState(true);
+  const [tab, setTab] = useState<SidebarTab>("plugins");
+  const [scenes, setScenes] = useState<string[]>([]);
+  const [focusSaveNonce, setFocusSaveNonce] = useState(0);
   const [notice, showNotice] = useState("");
+  const activeScene = data?.active_scene ?? null;
+  const refreshScenes = useCallback(() => {
+    void listScenes()
+      .then(setScenes)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshScenes();
+  }, [activeScene, refreshScenes]);
+  const requestSaveScene = useCallback(() => {
+    browser(true);
+    setTab("scenes");
+    setFocusSaveNonce((n) => n + 1);
+  }, []);
+  const handleTab = useCallback((next: SidebarTab) => {
+    setFocusSaveNonce(0);
+    setTab(next);
+  }, []);
   useEffect(() => {
     const text = error || message;
     showNotice(text);
@@ -254,6 +675,13 @@ function App() {
           Plugins
         </button>
         <span className="divider" />
+        <button
+          title="Add a hardware Input strip (e.g. Mic, Instrument, Line In)"
+          onClick={() => act("AddInput")}
+        >
+          <Plus />
+          Add Input
+        </button>
         <button onClick={() => act("AddBus")}>
           <Plus />
           Add Bus
@@ -295,14 +723,77 @@ function App() {
           className="monitor"
           aria-pressed={!!data.rate}
           onClick={() => act("Monitor")}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openMenu(e.clientX, e.clientY, [
+              {
+                kind: "item",
+                label: data.rate ? "Stop Monitor" : "Start Monitor",
+                action: () => void act("Monitor"),
+              },
+              ...bindingMenuItems("ToggleMonitor"),
+            ]);
+          }}
         >
           <Headphones />
           Monitor
         </button>
       </nav>
       <div className="flex min-h-0 flex-1">
-        {open && <Browser plugins={data.plugins} />}
-        <main className="workspace" aria-label="Mixer workspace">
+        {open && (
+          <Browser
+            plugins={data.plugins}
+            scenes={scenes}
+            activeScene={activeScene}
+            tab={tab}
+            onTab={handleTab}
+            focusSaveNonce={focusSaveNonce}
+            refreshScenes={refreshScenes}
+          />
+        )}
+        <main
+          className="workspace"
+          aria-label="Mixer workspace"
+          onContextMenu={(e) => {
+            if (isEditableTarget(e.target)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openMenu(e.clientX, e.clientY, [
+              {
+                kind: "item",
+                label: "Save Current as Scene...",
+                action: requestSaveScene,
+              },
+              {
+                kind: "item",
+                label: "New Empty Scene",
+                action: () => {
+                  const target = nextEmptySceneName(scenes);
+                  void createEmptyScene(target)
+                    .then(refreshScenes)
+                    .catch(fail);
+                },
+              },
+              { kind: "divider" },
+              {
+                kind: "item",
+                label: "Add Input",
+                action: () => void act("AddInput"),
+              },
+              {
+                kind: "item",
+                label: "Add Bus",
+                action: () => void act("AddBus"),
+              },
+              {
+                kind: "item",
+                label: "Add Output",
+                action: () => void act("AddOutput"),
+              },
+            ]);
+          }}
+        >
           <div className="zone zone-main" role="region" aria-label="Channels">
             {data.channels.map(
               (c, i) =>
@@ -312,6 +803,7 @@ function App() {
                     key={c.id}
                     channels={data.channels}
                     online={!!data.rate}
+                    onSaveScene={requestSaveScene}
                   />
                 ),
             )}
@@ -330,6 +822,7 @@ function App() {
                       key={c.id}
                       channels={data.channels}
                       online={!!data.rate}
+                      onSaveScene={requestSaveScene}
                     />
                   ),
               )}
@@ -353,6 +846,7 @@ function App() {
         <span>{data.channels.length} channels</span>
       </footer>
       {prefs && <Settings close={() => settings(false)} />}
+      <LearnOverlay />
       <ContextMenu />
     </Drags>
   );

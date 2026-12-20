@@ -177,9 +177,11 @@ fn test_plugin(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 mod autostart;
+mod bindings;
 mod chain;
 mod console;
 mod mixer;
+mod scenes;
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_none() {

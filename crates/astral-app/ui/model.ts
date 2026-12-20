@@ -12,6 +12,39 @@ export interface Level {
   mute: boolean;
 }
 export type SignalMode = "Stereo" | "Left" | "Right" | "Mono";
+export type BindingTarget =
+  | { ChannelMute: number }
+  | { ChannelSolo: number }
+  | { ChannelFader: number }
+  | { ChannelPan: number }
+  | { SendMute: [number, number] }
+  | { SendLevel: [number, number] }
+  | { InsertBypass: [number, number] }
+  | { InsertWet: [number, number] }
+  | "ToggleMonitor"
+  | "ToggleSafetyLimiter"
+  | { LoadScene: string };
+export type MidiKind = "Note" | "Cc";
+export type BindingTrigger =
+  | { Hotkey: { modifiers: number; vk_code: number; label: string } }
+  | {
+      Midi: {
+        device: string | null;
+        channel: number;
+        kind: MidiKind;
+        number: number;
+        label: string;
+      };
+    };
+export interface Binding {
+  target: BindingTarget;
+  trigger: BindingTrigger;
+}
+export interface BindingsState {
+  midi_input: string | null;
+  bindings: Binding[];
+  learning: BindingTarget | null;
+}
 export interface InputDeviceInfo {
   id: string;
   name: string;
@@ -32,6 +65,7 @@ export interface Channel extends Level {
   input_missing: boolean;
   output_device: string | null;
   output_missing: boolean;
+  color: string | null;
   device: Device;
   slots: {
     name: string;
@@ -60,14 +94,17 @@ export interface Snapshot {
   latency: LatencyInfo | null;
   start_with_windows: boolean;
   safety_limiter: boolean;
+  active_scene: string | null;
 }
 export type Drag =
   | { Channel: number }
   | { Send: number }
+  | { Chain: number }
   | { Plugin: number }
   | { Slot: [number, number] };
 type Action =
   | "Monitor"
+  | "AddInput"
   | "AddBus"
   | "AddOutput"
   | { DeleteBus: number }
@@ -137,6 +174,17 @@ export function getAutostart() {
 export function listInputDevices() {
   return invoke<InputDeviceInfo[]>("list_input_devices");
 }
+export async function duplicateFxChain(srcIdx: number, dstIdx: number) {
+  if (srcIdx === dstIdx) return;
+  update({ error: "", message: "" });
+  try {
+    await invoke("duplicate_fx_chain", { srcIdx, dstIdx });
+    update({ message: "Duplicated FX chain" });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
 export async function setChannelInput(i: number, deviceId: string | null) {
   try {
     await invoke("set_channel_input", { i, deviceId });
@@ -156,8 +204,36 @@ export async function setChannelOutput(i: number, deviceId: string | null) {
   }
   await hydrate().catch(fail);
 }
+export function setChannelColor(i: number, color: string | null) {
+  const data = state.data!;
+  const channel = { ...data.channels[i], color };
+  update({ data: { ...data, channels: data.channels.with(i, channel) } });
+  invoke("set_channel_color", { i, color }).catch((e) => {
+    fail(e);
+    void hydrate().catch(fail);
+  });
+}
 export async function setAutostart(enabled: boolean) {
   await invoke("set_autostart", { enabled });
+  await hydrate().catch(fail);
+}
+export function listScenes() {
+  return invoke<string[]>("list_scenes");
+}
+export async function saveScene(name: string) {
+  await invoke("save_scene", { name });
+  await hydrate().catch(fail);
+}
+export async function createEmptyScene(name: string) {
+  await invoke("create_empty_scene", { name });
+  await hydrate().catch(fail);
+}
+export async function loadScene(name: string) {
+  await invoke("load_scene", { name });
+  await hydrate().catch(fail);
+}
+export async function deleteScene(name: string) {
+  await invoke("delete_scene", { name });
   await hydrate().catch(fail);
 }
 export async function file(
@@ -232,10 +308,189 @@ export function mix(
     { Mix: [i, j, slot.wet, slot.bypass] },
   );
 }
+let bindingsState: BindingsState = {
+  midi_input: null,
+  bindings: [],
+  learning: null,
+};
+const bindingListeners = new Set<() => void>();
+function setBindingsState(next: BindingsState) {
+  bindingsState = next;
+  bindingListeners.forEach((f) => f());
+}
+function subscribeBindings(f: () => void) {
+  bindingListeners.add(f);
+  return () => {
+    bindingListeners.delete(f);
+  };
+}
+export function useBindings() {
+  return useSyncExternalStore(subscribeBindings, () => bindingsState);
+}
+export function bindingTargetKey(target: BindingTarget): string {
+  return typeof target === "string" ? target : JSON.stringify(target);
+}
+export function getBinding(target: BindingTarget): Binding | undefined {
+  const key = bindingTargetKey(target);
+  return bindingsState.bindings.find((b) => bindingTargetKey(b.target) === key);
+}
+export function triggerLabel(trigger: BindingTrigger): string {
+  return "Hotkey" in trigger ? trigger.Hotkey.label : trigger.Midi.label;
+}
+export function formatBindingTarget(
+  target: BindingTarget,
+  channels: Channel[],
+): string {
+  if (target === "ToggleMonitor") return "Monitor Toggle";
+  if (target === "ToggleSafetyLimiter") return "Safety Limiter";
+  if ("LoadScene" in target) return "Scene: " + target.LoadScene;
+  const chName = (i: number) => channels[i]?.name ?? "Ch " + (i + 1);
+  if ("ChannelMute" in target) return chName(target.ChannelMute) + " Mute";
+  if ("ChannelSolo" in target) return chName(target.ChannelSolo) + " Solo";
+  if ("ChannelFader" in target) return chName(target.ChannelFader) + " Fader";
+  if ("ChannelPan" in target) return chName(target.ChannelPan) + " Pan";
+  if ("SendMute" in target) {
+    const [i, j] = target.SendMute;
+    return chName(i) + " Send " + (j + 1) + " Mute";
+  }
+  if ("SendLevel" in target) {
+    const [i, j] = target.SendLevel;
+    return chName(i) + " Send " + (j + 1) + " Level";
+  }
+  if ("InsertBypass" in target) {
+    const [i, j] = target.InsertBypass;
+    const fx = channels[i]?.slots[j]?.name ?? "FX " + (j + 1);
+    return chName(i) + " · " + fx + " Bypass";
+  }
+  const [i, j] = target.InsertWet;
+  const fx = channels[i]?.slots[j]?.name ?? "FX " + (j + 1);
+  return chName(i) + " · " + fx + " Wet";
+}
+const VK_MAP: Record<string, [number, string]> = {
+  Space: [0x20, "Space"],
+  Enter: [0x0d, "Enter"],
+  Tab: [0x09, "Tab"],
+  Backspace: [0x08, "Backspace"],
+  Delete: [0x2e, "Del"],
+  Insert: [0x2d, "Ins"],
+  Home: [0x24, "Home"],
+  End: [0x23, "End"],
+  PageUp: [0x21, "PgUp"],
+  PageDown: [0x22, "PgDn"],
+  ArrowLeft: [0x25, "Left"],
+  ArrowUp: [0x26, "Up"],
+  ArrowRight: [0x27, "Right"],
+  ArrowDown: [0x28, "Down"],
+  Minus: [0xbd, "-"],
+  Equal: [0xbb, "="],
+  BracketLeft: [0xdb, "["],
+  BracketRight: [0xdd, "]"],
+  Backslash: [0xdc, "\\"],
+  Semicolon: [0xba, ";"],
+  Quote: [0xde, "'"],
+  Comma: [0xbc, ","],
+  Period: [0xbe, "."],
+  Slash: [0xbf, "/"],
+  Backquote: [0xc0, "`"],
+  NumpadMultiply: [0x6a, "Num*"],
+  NumpadAdd: [0x6b, "Num+"],
+  NumpadSubtract: [0x6d, "Num-"],
+  NumpadDecimal: [0x6e, "Num."],
+  NumpadDivide: [0x6f, "Num/"],
+  AudioVolumeMute: [0xad, "VolMute"],
+  AudioVolumeDown: [0xae, "VolDown"],
+  AudioVolumeUp: [0xaf, "VolUp"],
+  MediaTrackNext: [0xb0, "Next"],
+  MediaTrackPrevious: [0xb1, "Prev"],
+  MediaStop: [0xb2, "Stop"],
+  MediaPlayPause: [0xb3, "Play/Pause"],
+};
+export function keyEventToHotkey(e: KeyboardEvent): BindingTrigger | null {
+  if (
+    e.key === "Control" ||
+    e.key === "Shift" ||
+    e.key === "Alt" ||
+    e.key === "Meta"
+  ) {
+    return null;
+  }
+  let vk: number | null = null;
+  let keyLabel = "";
+  if (/^Key([A-Z])$/.test(e.code)) {
+    const ch = e.code.slice(3);
+    vk = ch.charCodeAt(0);
+    keyLabel = ch;
+  } else if (/^Digit([0-9])$/.test(e.code)) {
+    const ch = e.code.slice(5);
+    vk = ch.charCodeAt(0);
+    keyLabel = ch;
+  } else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) {
+    const n = Number(e.code.slice(1));
+    vk = 0x6f + n;
+    keyLabel = e.code;
+  } else if (/^Numpad([0-9])$/.test(e.code)) {
+    const n = Number(e.code.slice(6));
+    vk = 0x60 + n;
+    keyLabel = "Num" + n;
+  } else if (e.code in VK_MAP) {
+    [vk, keyLabel] = VK_MAP[e.code];
+  }
+  if (vk === null) return null;
+  let modifiers = 0;
+  const parts: string[] = [];
+  if (e.ctrlKey) {
+    modifiers |= 0x0002;
+    parts.push("Ctrl");
+  }
+  if (e.altKey) {
+    modifiers |= 0x0001;
+    parts.push("Alt");
+  }
+  if (e.shiftKey) {
+    modifiers |= 0x0004;
+    parts.push("Shift");
+  }
+  if (e.metaKey) {
+    modifiers |= 0x0008;
+    parts.push("Win");
+  }
+  parts.push(keyLabel);
+  return { Hotkey: { modifiers, vk_code: vk, label: parts.join("+") } };
+}
+export function listBindings() {
+  return invoke<BindingsState>("list_bindings").then((next) => {
+    setBindingsState(next);
+    return next;
+  });
+}
+export function setBinding(target: BindingTarget, trigger: BindingTrigger) {
+  return invoke<void>("set_binding", { target, trigger });
+}
+export function removeBinding(target: BindingTarget) {
+  return invoke<void>("remove_binding", { target }).catch(fail);
+}
+export function clearAllBindings() {
+  return invoke<void>("clear_all_bindings").catch(fail);
+}
+export function listMidiInputs() {
+  return invoke<string[]>("list_midi_inputs");
+}
+export function setMidiInput(name: string | null) {
+  return invoke<void>("set_midi_input", { name }).catch(fail);
+}
+export function startBindingLearn(target: BindingTarget) {
+  return invoke<void>("start_binding_learn", { target }).catch(fail);
+}
+export function cancelBindingLearn() {
+  return invoke<void>("cancel_binding_learn").catch(fail);
+}
 export async function connect() {
   await listen<string | null>("changed", ({ payload }) => {
     update({ error: payload ?? "" });
     void hydrate().catch(fail);
+  });
+  await listen<BindingsState>("bindings-changed", ({ payload }) => {
+    setBindingsState(payload);
   });
   await listen<LatencyInfo | null>("latency", ({ payload }) => {
     if (!state.data) return;
@@ -275,4 +530,5 @@ export async function connect() {
     );
   });
   await hydrate();
+  void listBindings().catch(() => {});
 }

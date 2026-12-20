@@ -426,7 +426,11 @@ impl MixerGraph {
         buses: Vec<FxChain>,
         max_delay: usize,
     ) -> Result<(MixerControl, Self), ChainError> {
-        let first = strips.first().ok_or(ChainError::InvalidConfig)?;
+        let first = strips
+            .first()
+            .or_else(|| groups.first())
+            .or_else(|| buses.first())
+            .ok_or(ChainError::InvalidConfig)?;
         let capacity = first.dry_left.len();
         let rate = first.sample_rate;
         let layout = Layout {

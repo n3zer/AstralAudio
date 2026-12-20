@@ -7,10 +7,29 @@ import {
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  getBinding,
+  removeBinding,
+  startBindingLearn,
+  triggerLabel,
+  type BindingTarget,
+} from "./model";
+
+export type ColorSwatch = {
+  label: string;
+  value: string | null;
+};
 
 export type MenuItem =
   | { kind: "item"; label: string; hint?: string; action: () => void }
-  | { kind: "divider" };
+  | { kind: "divider" }
+  | {
+      kind: "swatches";
+      label: string;
+      selected: string | null;
+      swatches: readonly ColorSwatch[];
+      onSelect: (value: string | null) => void;
+    };
 
 type MenuState = {
   x: number;
@@ -34,12 +53,64 @@ function subscribe(f: () => void) {
   };
 }
 
+/**
+ * True inside real editable text fields where native browser copy/paste
+ * context menus should remain available.
+ */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target.closest('textarea, [contenteditable="true"], [contenteditable=""]')
+  ) {
+    return true;
+  }
+  const input = target.closest("input");
+  if (!input) return false;
+  const type = (input.type || "text").toLowerCase();
+  return (
+    type === "text" ||
+    type === "search" ||
+    type === "url" ||
+    type === "email" ||
+    type === "password" ||
+    type === "tel" ||
+    type === "number"
+  );
+}
+
 export function openMenu(x: number, y: number, items: MenuItem[]) {
   emit({ x, y, items });
 }
 
 export function closeMenu() {
   if (current !== null) emit(null);
+}
+
+/**
+ * Shared right-click items for learning or clearing a global hotkey / MIDI binding.
+ */
+export function bindingMenuItems(target: BindingTarget): MenuItem[] {
+  const existing = getBinding(target);
+  const label = existing ? triggerLabel(existing.trigger) : undefined;
+  return [
+    { kind: "divider" },
+    {
+      kind: "item",
+      label: "Learn Hotkey / MIDI...",
+      hint: label,
+      action: () => void startBindingLearn(target),
+    },
+    ...(existing
+      ? [
+          {
+            kind: "item" as const,
+            label: "Clear Binding",
+            hint: label,
+            action: () => void removeBinding(target),
+          },
+        ]
+      : []),
+  ];
 }
 
 /**
@@ -92,6 +163,16 @@ export function ContextMenu() {
     top: 0,
   });
 
+  // Suppress stray native WebView2 context menus everywhere outside real text inputs.
+  useEffect(() => {
+    const onGlobalContextMenu = (e: globalThis.MouseEvent) => {
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onGlobalContextMenu);
+    return () => window.removeEventListener("contextmenu", onGlobalContextMenu);
+  }, []);
+
   useLayoutEffect(() => {
     if (!menu || !ref.current) return;
     const rect = ref.current.getBoundingClientRect();
@@ -105,13 +186,21 @@ export function ContextMenu() {
       Math.min(menu.y, window.innerHeight - rect.height - pad),
     );
     setPos({ left, top });
-    ref.current.querySelector<HTMLButtonElement>("button")?.focus();
+    const first =
+      ref.current.querySelector<HTMLButtonElement>(
+        'button[role="menuitem"]',
+      ) ?? ref.current.querySelector<HTMLButtonElement>("button");
+    first?.focus();
   }, [menu]);
 
   useEffect(() => {
     if (!menu) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) {
+      if (
+        ref.current &&
+        e.target instanceof Node &&
+        ref.current.contains(e.target)
+      ) {
         return;
       }
       closeMenu();
@@ -166,10 +255,47 @@ export function ContextMenu() {
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {menu.items.map((item, idx) =>
-        item.kind === "divider" ? (
-          <div key={"d-" + idx} className="ctx-divider" role="separator" />
-        ) : (
+      {menu.items.map((item, idx) => {
+        if (item.kind === "divider") {
+          return <div key={"d-" + idx} className="ctx-divider" role="separator" />;
+        }
+        if (item.kind === "swatches") {
+          return (
+            <div key={"s-" + idx} className="ctx-swatches" role="group" aria-label={item.label}>
+              <span className="ctx-swatches-label">{item.label}</span>
+              <div className="ctx-swatch-row">
+                {item.swatches.map((swatch) => {
+                  const selected =
+                    swatch.value === null
+                      ? item.selected === null
+                      : item.selected?.toUpperCase() ===
+                        swatch.value.toUpperCase();
+                  return (
+                    <button
+                      key={swatch.label}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      aria-label={swatch.label}
+                      title={swatch.label}
+                      className="ctx-swatch"
+                      data-selected={selected || undefined}
+                      data-none={swatch.value === null || undefined}
+                      style={
+                        swatch.value ? { background: swatch.value } : undefined
+                      }
+                      onClick={() => {
+                        closeMenu();
+                        item.onSelect(swatch.value);
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+        return (
           <button
             key={item.label}
             type="button"
@@ -182,8 +308,8 @@ export function ContextMenu() {
             <span>{item.label}</span>
             {item.hint && <kbd>{item.hint}</kbd>}
           </button>
-        ),
-      )}
+        );
+      })}
     </div>,
     document.body,
   );

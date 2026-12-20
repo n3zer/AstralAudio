@@ -493,3 +493,17 @@ fn safety_limiter_caps_peaks_and_sanitizes_non_finite() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn output_only_empty_graph_processes_silence() -> TestResult {
+    let empty = || FxChain::new(vec![], 48000, 4);
+    let (mut ui, mut graph) =
+        MixerGraph::with_groups(vec![], vec![], vec![empty()?], DEFAULT_MAX_PDC)?;
+    ui.route(vec![])?;
+    assert!(graph.input(0).is_none());
+    graph.process(4)?;
+    let (l, r) = graph.output(0).ok_or(ChainError::InvalidConfig)?;
+    assert_eq!(l, &[0.0; 4]);
+    assert_eq!(r, &[0.0; 4]);
+    Ok(())
+}

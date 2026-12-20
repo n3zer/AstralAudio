@@ -24,6 +24,7 @@ pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
         .into(),
         input_device: None,
         output_device: None,
+        color: None,
         gain: 1.,
         mute: false,
         solo: false,
@@ -53,6 +54,14 @@ pub fn initial() -> SessionPreset {
             channel(2, Role::Group, "Bus 1"),
             channel(3, Role::Output, "Master"),
         ],
+    }
+}
+
+/// Minimal blank scene with a single clean `Master` output bus.
+pub fn empty_session() -> SessionPreset {
+    SessionPreset {
+        schema_version: 1,
+        channels: vec![channel(1, Role::Output, "Master")],
     }
 }
 
@@ -447,12 +456,12 @@ impl Audio {
 
         FxChain::new(fx, rate, n)
     }
-    pub fn refresh(
+    fn resolve_missing(
         &mut self,
         session: &mut SessionPreset,
         index: &[PluginInfo],
         affected: &[usize],
-    ) -> Result {
+    ) {
         for &i in affected {
             let c = &mut session.channels[i];
             self.missing.retain(|(id, _), _| *id != c.id);
@@ -463,6 +472,52 @@ impl Audio {
                 }
             }
         }
+    }
+    pub fn refresh_offline_missing(&mut self, session: &SessionPreset) {
+        let has_named_input = session.channels.iter().any(|c| {
+            matches!(
+                channel_input_source(c.role, c.input_device.as_deref()),
+                InputSource::Device(_)
+            )
+        });
+        let input_devs = has_named_input
+            .then(|| astral_io::input_devices().ok())
+            .flatten()
+            .unwrap_or_default();
+        let has_named_output = session.channels.iter().any(|c| {
+            matches!(
+                channel_output_source(c.role, c.output_device.as_deref()),
+                OutputSource::Device(_)
+            )
+        });
+        let output_devs = has_named_output
+            .then(|| astral_io::output_devices().ok())
+            .flatten()
+            .unwrap_or_default();
+        self.missing_inputs.clear();
+        self.missing_outputs.clear();
+        for c in &session.channels {
+            if let InputSource::Device(name) =
+                channel_input_source(c.role, c.input_device.as_deref())
+                && !input_devs.iter().any(|d| d.id == name)
+            {
+                self.missing_inputs.insert(c.id);
+            }
+            if let OutputSource::Device(name) =
+                channel_output_source(c.role, c.output_device.as_deref())
+                && !output_devs.iter().any(|d| d.id == name)
+            {
+                self.missing_outputs.insert(c.id);
+            }
+        }
+    }
+    pub fn refresh(
+        &mut self,
+        session: &mut SessionPreset,
+        index: &[PluginInfo],
+        affected: &[usize],
+    ) -> Result {
+        self.resolve_missing(session, index, affected);
         self.publish(session, affected)
     }
     pub fn load(
@@ -476,26 +531,36 @@ impl Audio {
             session.channels[i].chain = ChainPreset::load(path)?;
             return self.refresh(session, index, &[i]);
         }
-        {
-            let next = SessionPreset::load(path)?;
-            let extra: DeviceSettings = serde_json::from_slice(&std::fs::read(path)?)?;
-            let mut audio = Audio::default();
-            audio.route(&next)?;
-            audio.devices = next
-                .channels
-                .iter()
-                .zip(extra.channels)
-                .filter(|(c, _)| c.role != Role::Input)
-                .map(|(c, d)| (c.id, d))
-                .collect();
-            *self = audio;
-            *session = next;
+        let next = SessionPreset::load(path)?;
+        let extra: DeviceSettings = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut audio = Audio {
+            safety_limiter: self.safety_limiter,
+            ..Default::default()
+        };
+        audio.route(&next)?;
+        audio.devices = next
+            .channels
+            .iter()
+            .zip(extra.channels)
+            .filter(|(c, _)| c.role != Role::Input)
+            .map(|(c, d)| (c.id, d))
+            .collect();
+        // Validate the replacement before touching the active audio stream.
+        let was_live = if let Some(stream) = self.live.take() {
+            stream.stop()?;
+            true
+        } else {
+            false
+        };
+        *self = audio;
+        *session = next;
+        let all: Vec<usize> = (0..session.channels.len()).collect();
+        if was_live {
+            self.resolve_missing(session, index, &all);
+            self.start(session)?;
+            return Ok(());
         }
-        self.refresh(
-            session,
-            index,
-            &(0..session.channels.len()).collect::<Vec<_>>(),
-        )
+        self.refresh(session, index, &all)
     }
 }
 

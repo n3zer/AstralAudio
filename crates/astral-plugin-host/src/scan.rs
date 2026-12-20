@@ -78,6 +78,8 @@ pub struct Settings {
     pub start_with_windows: bool,
     #[serde(default = "default_true")]
     pub safety_limiter: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scene: Option<String>,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             plugin_search_paths: Vec::new(),
             start_with_windows: false,
             safety_limiter: true,
+            active_scene: None,
         }
     }
 }
@@ -205,13 +208,16 @@ mod tests {
             plugin_search_paths: vec!["custom/fx".into()],
             start_with_windows: true,
             safety_limiter: false,
+            active_scene: Some("Stream".into()),
         };
         settings.save(&path)?;
         assert_eq!(Settings::load(&path)?, settings);
-        // Legacy settings without `safety_limiter` default to enabled (true).
+        // Legacy settings without `safety_limiter` or `active_scene` default cleanly.
         let legacy: serde_json::Value = serde_json::json!({ "plugin_search_paths": [] });
         fs::write(&path, serde_json::to_vec_pretty(&legacy)?)?;
-        assert!(Settings::load(&path)?.safety_limiter);
+        let restored = Settings::load(&path)?;
+        assert!(restored.safety_limiter);
+        assert_eq!(restored.active_scene, None);
         fs::remove_file(path)?;
         let plugin = PluginInfo {
             format: PluginFormat::Clap,
