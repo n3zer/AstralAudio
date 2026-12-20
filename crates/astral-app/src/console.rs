@@ -1,0 +1,365 @@
+use crate::chain::instantiate;
+use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
+use astral_io::live::{LiveError, LiveStream};
+use astral_plugin_host::{PluginInfo, preset::*};
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+const BLOCK: u32 = 256;
+
+pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
+    ChannelPreset {
+        id,
+        role,
+        name: name.into(),
+        device_label: match role {
+            Role::Group => "",
+            Role::Input => "Default input",
+            Role::Output => "Default output",
+        }
+        .into(),
+        gain: 1.,
+        mute: false,
+        sends: vec![],
+        chain: ChainPreset::default(),
+    }
+}
+pub fn send(destination: u32) -> SendPreset {
+    SendPreset {
+        destination,
+        gain: 1.,
+        mute: false,
+        tap: Tap::Post,
+    }
+}
+
+pub fn initial() -> SessionPreset {
+    let mut input = channel(1, Role::Input, "Input");
+    input.sends.push(send(3));
+    SessionPreset {
+        schema_version: 1,
+        channels: vec![
+            input,
+            channel(2, Role::Group, "Bus 1"),
+            channel(3, Role::Output, "Master"),
+        ],
+    }
+}
+
+// Stable IDs keep device assignments independent of visual order.
+fn node(session: &SessionPreset, c: &ChannelPreset) -> NodeId {
+    let i = session
+        .channels
+        .iter()
+        .filter(|other| other.role == c.role && other.id < c.id)
+        .count();
+    match c.role {
+        Role::Input => ChannelId(i).into(),
+        Role::Group => BusId::Group(i).into(),
+        Role::Output => BusId::Output(i).into(),
+    }
+}
+
+fn graph(session: &SessionPreset, rate: u32, block: usize) -> ResultGraph {
+    let chains = |role| {
+        session
+            .channels
+            .iter()
+            .filter(|c| c.role == role)
+            .map(|_| FxChain::new(vec![], rate, block))
+            .collect::<std::result::Result<Vec<_>, _>>()
+    };
+    Ok(MixerGraph::with_groups(
+        chains(Role::Input)?,
+        chains(Role::Group)?,
+        chains(Role::Output)?,
+        DEFAULT_MAX_PDC,
+    )?)
+}
+type ResultGraph = std::result::Result<(MixerControl, MixerGraph), LiveError>;
+
+fn routes(session: &SessionPreset) -> Result<Vec<Route>> {
+    let mut routes = vec![];
+    for (i, c) in session.channels.iter().enumerate() {
+        if session.channels[..i].iter().any(|x| x.id == c.id) {
+            return Err("Duplicate channel ID".into());
+        }
+        for (j, s) in c.sends.iter().enumerate() {
+            if c.sends[..j].iter().any(|x| x.destination == s.destination) {
+                return Err("Send already exists".into());
+            }
+            let target = session
+                .channels
+                .iter()
+                .find(|x| x.id == s.destination)
+                .ok_or("Unknown destination")?;
+            let route = Route::between(
+                node(session, c),
+                node(session, target),
+                match s.tap {
+                    Tap::Pre => SendTap::PreFader,
+                    Tap::Post => SendTap::PostFader,
+                },
+            );
+            route.send.set_gain(s.gain);
+            route.send.set_mute(s.mute);
+            routes.push(route);
+        }
+    }
+    Ok(routes)
+}
+
+fn send_handles(session: &SessionPreset, routes: &[Route]) -> HashMap<(u32, u32), Arc<Fader>> {
+    session
+        .channels
+        .iter()
+        .flat_map(|c| c.sends.iter().map(move |s| (c.id, s.destination)))
+        .zip(routes.iter().map(|r| Arc::clone(&r.send)))
+        .collect()
+}
+#[derive(Default)]
+pub struct Audio {
+    pub live: Option<LiveStream>,
+    pub missing: HashMap<(u32, usize), String>,
+    slots: HashMap<(u32, usize), Arc<SlotControls>>,
+    pub sends: HashMap<(u32, u32), Arc<Fader>>,
+}
+
+impl Audio {
+    pub fn control(&self, session: &SessionPreset, c: &ChannelPreset) -> Option<&NodeControl> {
+        let control = &self.live.as_ref()?.control;
+        Some(lookup(control, node(session, c)))
+    }
+}
+fn lookup(control: &MixerControl, id: NodeId) -> &NodeControl {
+    match id {
+        NodeId::Input(ChannelId(i)) => &control.strips[i],
+        NodeId::Bus(BusId::Group(i)) => &control.groups[i],
+        NodeId::Bus(BusId::Output(i)) => &control.buses[i],
+    }
+}
+impl Audio {
+    pub fn route(&mut self, session: &SessionPreset) -> Result {
+        let routes = routes(session)?;
+        let handles = send_handles(session, &routes);
+        if let Some(stream) = &mut self.live {
+            stream.control.route(routes)?;
+        } else {
+            graph(session, 48000, 1)?.0.route(routes)?;
+        }
+        self.sends = handles;
+        Ok(())
+    }
+    pub fn start(&mut self, session: &mut SessionPreset) -> Result {
+        let routes = routes(session)?;
+        self.sends = send_handles(session, &routes);
+        self.live = Some(LiveStream::start_with_graph(BLOCK, |rate, n| {
+            self.slots.clear();
+            let mut chains = |role| {
+                let mut channels: Vec<_> = session
+                    .channels
+                    .iter_mut()
+                    .filter(|c| c.role == role)
+                    .collect();
+                channels.sort_by_key(|c| c.id);
+                channels
+                    .into_iter()
+                    .map(|c| self.chain(c, rate, n))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            };
+            let (mut ctrl, graph) = MixerGraph::with_groups(
+                chains(Role::Input)?,
+                chains(Role::Group)?,
+                chains(Role::Output)?,
+                DEFAULT_MAX_PDC,
+            )?;
+            for c in &session.channels {
+                let control = lookup(&ctrl, node(session, c));
+                control.fader.set_gain(c.gain);
+                control.fader.set_mute(c.mute);
+            }
+            ctrl.route(routes.clone())?;
+            Ok((ctrl, graph))
+        })?);
+        Ok(())
+    }
+    pub fn sync_slot(&self, key: (u32, usize), slot: &PresetSlot) {
+        if let Some(ctrl) = self.slots.get(&key) {
+            ctrl.set_bypass(slot.bypass);
+            ctrl.set_wet_dry(slot.wet_dry);
+        }
+    }
+    pub fn publish(&mut self, session: &mut SessionPreset, affected: &[usize]) -> Result {
+        let Some(rate) = self.live.as_ref().map(|l| l.sample_rate) else {
+            return Ok(());
+        };
+        for &i in affected {
+            let c = &session.channels[i];
+            self.slots.retain(|(id, _), _| *id != c.id);
+            let ctrl = self.control(session, c).ok_or("Offline")?;
+            ctrl.fader.set_gain(c.gain);
+            ctrl.fader.set_mute(c.mute);
+            let publisher = ctrl.fx.publisher();
+            publisher.publish(Arc::new(self.chain(
+                &mut session.channels[i],
+                rate,
+                BLOCK as usize,
+            )?))?;
+        }
+        if let Some(l) = &mut self.live {
+            l.control.service();
+        }
+        Ok(())
+    }
+    fn chain(
+        &mut self,
+        c: &mut ChannelPreset,
+        rate: u32,
+        n: usize,
+    ) -> std::result::Result<FxChain, astral_engine::ChainError> {
+        let id = c.id;
+        let mut fx = vec![];
+        for (j, slot) in c.chain.slots.iter_mut().enumerate() {
+            let key = (id, j);
+            if self.missing.contains_key(&key) {
+                continue;
+            }
+            match instantiate(slot, false, false) {
+                Ok(plugin) => {
+                    let effect = FxSlot::from_boxed(plugin);
+                    self.slots.insert(key, Arc::clone(&effect.controls));
+                    self.sync_slot(key, slot);
+                    fx.push(effect);
+                }
+                Err(e) => {
+                    self.missing.insert(key, e.to_string());
+                }
+            }
+        }
+
+        FxChain::new(fx, rate, n)
+    }
+    pub fn refresh(
+        &mut self,
+        session: &mut SessionPreset,
+        index: &[PluginInfo],
+        affected: &[usize],
+    ) -> Result {
+        for &i in affected {
+            let c = &mut session.channels[i];
+            self.missing.retain(|(id, _), _| *id != c.id);
+            for (j, slot) in c.chain.slots.iter_mut().enumerate() {
+                if slot.resolve(index) == Resolution::MissingPlugin {
+                    self.missing
+                        .insert((c.id, j), slot.path.display().to_string());
+                }
+            }
+        }
+        self.publish(session, affected)
+    }
+    pub fn load(
+        &mut self,
+        session: &mut SessionPreset,
+        target: Option<usize>,
+        path: &Path,
+        index: &[PluginInfo],
+    ) -> Result {
+        if let Some(i) = target {
+            session.channels[i].chain = ChainPreset::load(path)?;
+            return self.refresh(session, index, &[i]);
+        }
+        {
+            let next = SessionPreset::load(path)?;
+            let mut audio = Audio::default();
+            audio.route(&next)?;
+            *self = audio;
+            *session = next;
+        }
+        self.refresh(
+            session,
+            index,
+            &(0..session.channels.len()).collect::<Vec<_>>(),
+        )
+    }
+}
+
+pub fn move_slot(session: &mut SessionPreset, from: usize, j: usize, to: usize, at: usize) {
+    let slot = session.channels[from].chain.slots.remove(j);
+    let slots = &mut session.channels[to].chain.slots;
+    slots.insert(at.min(slots.len()), slot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_targets_and_slot_moves() -> Result {
+        let mut s = initial();
+        let mut audio = Audio::default();
+        let mut slot = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Clap,
+            id: "absent".into(),
+            name: "Missing effect".into(),
+            vendor: String::new(),
+            path: "absent.clap".into(),
+        });
+        slot.state = Some(vec![255, 0, 3]);
+        slot.bypass = true;
+        slot.wet_dry = 0.25;
+        let path = std::env::temp_dir().join(format!("drop-{}.astral", std::process::id()));
+        let chain = ChainPreset {
+            schema_version: 1,
+            slots: vec![slot.clone()],
+        };
+        chain.save(&path)?;
+        assert!(audio.load(&mut s, None, &path, &[]).is_err());
+        assert_eq!(s, initial());
+        audio.load(&mut s, Some(1), &path, &[])?;
+        assert!(audio.missing.contains_key(&(2, 0)));
+        move_slot(&mut s, 1, 0, 0, 0);
+        assert_eq!(s.channels[0].chain, chain);
+        assert!(s.channels[1].chain.slots.is_empty());
+        s.channels.reverse();
+        s.save(&path)?;
+        let mut next = initial();
+        audio.load(&mut next, None, &path, &[])?;
+        assert_eq!(s, next);
+        assert!(audio.missing.contains_key(&(1, 0)));
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[test]
+    fn sends_follow_ids_after_reorder() -> Result {
+        let mut s = initial();
+        s.channels[0].sends = vec![SendPreset {
+            tap: Tap::Pre,
+            gain: 0.5,
+            ..send(2)
+        }];
+        s.channels[0].mute = true;
+        s.channels[1].sends.push(send(3));
+        s.channels.reverse();
+        let (mut ctrl, mut mixer) = graph(&s, 48000, 4)?;
+        ctrl.route(routes(&s)?)?;
+        ctrl.strips[0].fader.set_mute(true);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(1.);
+        right.fill(-1.);
+        mixer.process(4)?;
+        let (left, right) = mixer.output(0).ok_or("output")?;
+        assert_eq!(left, &[0.5; 4]);
+        assert_eq!(right, &[-0.5; 4]);
+        Ok(())
+    }
+    #[test]
+    fn reorder_and_feedback() -> Result {
+        let mut s = initial();
+        let mut audio = Audio::default();
+        s.channels[1].sends.push(send(1));
+        s.channels.rotate_left(1);
+        audio.route(&s)?;
+        s.channels[1].sends.push(send(2));
+        assert!(audio.route(&s).is_err());
+        Ok(())
+    }
+}

@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/astral-engine", "crates/astral-io", "crates/astral-plugin-host", "crates/astral-app"]
+resolver = "3"
+
+[workspace.metadata]
+name = "astral-audio"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+astral-engine = { path = "crates/astral-engine" }
+astral-io = { path = "crates/astral-io" }
+astral-plugin-host = { path = "crates/astral-plugin-host" }
+thiserror = "2"

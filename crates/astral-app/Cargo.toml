@@ -1,0 +1,11 @@
+[package]
+name = "astral-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+astral-engine.workspace = true
+astral-io.workspace = true
+astral-plugin-host.workspace = true
+ctrlc = "3.4"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }

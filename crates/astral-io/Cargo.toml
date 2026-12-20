@@ -1,0 +1,10 @@
+[package]
+name = "astral-io"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cpal = "0.16"
+thiserror.workspace = true
+astral-engine.workspace = true
+rtrb = "0.3"

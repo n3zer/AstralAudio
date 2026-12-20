@@ -1,0 +1,391 @@
+//! Post-FX sends between inputs, groups and outputs. Construct and retire all graph storage off-thread.
+use crate::{ChainError, ChainPublisher, DelayLine, FxChain, swap::Handoff};
+use rtrb::{Consumer, Producer};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+};
+use thiserror::Error;
+
+pub struct Fader {
+    gain: AtomicU32,
+    mute: AtomicBool,
+}
+
+impl Default for Fader {
+    fn default() -> Self {
+        Self {
+            gain: AtomicU32::new(1f32.to_bits()),
+            mute: AtomicBool::new(false),
+        }
+    }
+}
+
+// Controls and meter values are independent scalars, not publication barriers.
+impl Fader {
+    pub fn set_gain(&self, gain: f32) {
+        if gain.is_finite() {
+            self.gain.store(gain.to_bits(), Relaxed);
+        }
+    }
+    pub fn set_mute(&self, mute: bool) {
+        self.mute.store(mute, Relaxed);
+    }
+    fn level(&self) -> f32 {
+        if self.mute.load(Relaxed) {
+            0.
+        } else {
+            f32::from_bits(self.gain.load(Relaxed))
+        }
+    }
+}
+
+#[derive(Default)]
+struct Meter {
+    peak_l: AtomicU32,
+    peak_r: AtomicU32,
+}
+
+pub struct NodeControl {
+    pub fx: MixerFxControl,
+    pub fader: Arc<Fader>,
+    meter: Arc<Meter>,
+}
+
+impl NodeControl {
+    /// Post-fader magnitudes from the latest block.
+    pub fn peaks(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.meter.peak_l.load(Relaxed)),
+            f32::from_bits(self.meter.peak_r.load(Relaxed)),
+        )
+    }
+}
+
+mod plan;
+pub use crate::delay::DEFAULT_MAX_PDC;
+use plan::Plan;
+
+/// Mixer edits are published by MixerControl::service together with their PDC.
+pub struct MixerFxControl {
+    publisher: ChainPublisher,
+    latency: usize,
+    staged: Option<Arc<FxChain>>,
+    retired: Option<Arc<FxChain>>,
+}
+
+impl MixerFxControl {
+    pub fn publisher(&self) -> ChainPublisher {
+        self.publisher.clone()
+    }
+
+    pub fn flush(&mut self) {
+        if let Some(next) = self.publisher.take() {
+            self.staged = Some(next);
+        }
+    }
+
+    pub fn collect_retired(&mut self) -> Option<Arc<FxChain>> {
+        self.retired.take()
+    }
+}
+
+pub struct ChannelStrip {
+    left: Vec<f32>,
+    right: Vec<f32>,
+    fader: Arc<Fader>,
+    meter: Arc<Meter>,
+}
+
+impl ChannelStrip {
+    fn apply_fader(&mut self, n: usize) {
+        let gain = self.fader.level();
+        for (samples, meter) in [
+            (&mut self.left, &self.meter.peak_l),
+            (&mut self.right, &self.meter.peak_r),
+        ] {
+            let mut peak = 0f32;
+            for sample in &mut samples[..n] {
+                *sample = if gain == 0. { 0. } else { *sample * gain };
+                peak = peak.max(sample.abs());
+            }
+            meter.store(peak.to_bits(), Relaxed);
+        }
+    }
+}
+
+type Node = ChannelStrip;
+pub type OutputBus = ChannelStrip;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelId(pub usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusId {
+    Group(usize),
+    Output(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeId {
+    Input(ChannelId),
+    Bus(BusId),
+}
+
+impl From<ChannelId> for NodeId {
+    fn from(id: ChannelId) -> Self {
+        Self::Input(id)
+    }
+}
+impl From<BusId> for NodeId {
+    fn from(id: BusId) -> Self {
+        Self::Bus(id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendTap {
+    /// After inserts, before both channel gain and channel mute.
+    PreFader,
+    PostFader,
+}
+
+#[derive(Clone)]
+pub struct Route {
+    source: NodeId,
+    destination: NodeId,
+    pub tap: SendTap,
+    pub send: Arc<Fader>,
+}
+
+impl Route {
+    pub fn new(strip: usize, bus: usize) -> Self {
+        Self::between(ChannelId(strip), BusId::Output(bus), SendTap::PostFader)
+    }
+
+    pub fn between(
+        source: impl Into<NodeId>,
+        destination: impl Into<NodeId>,
+        tap: SendTap,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            destination: destination.into(),
+            tap,
+            send: Arc::new(Fader::default()),
+        }
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RoutingError {
+    #[error("route references a missing node")]
+    InvalidRoute,
+    #[error("routing would create a feedback loop")]
+    Cycle,
+    #[error("previous routing change is still queued")]
+    Busy,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    inputs: usize,
+    groups: usize,
+    outputs: usize,
+    max_delay: usize,
+}
+
+impl Layout {
+    fn index(self, id: NodeId) -> Result<usize, RoutingError> {
+        match id {
+            NodeId::Input(ChannelId(i)) if i < self.inputs => Ok(i),
+            NodeId::Bus(BusId::Group(i)) if i < self.groups => Ok(self.inputs + i),
+            NodeId::Bus(BusId::Output(i)) if i < self.outputs => Ok(self.inputs + self.groups + i),
+            _ => Err(RoutingError::InvalidRoute),
+        }
+    }
+}
+
+pub struct MixerControl {
+    pub strips: Box<[NodeControl]>,
+    pub groups: Box<[NodeControl]>,
+    pub buses: Box<[NodeControl]>,
+    ready: Producer<Plan>,
+    retired: Consumer<Plan>,
+    routes: Vec<Route>,
+    layout: Layout,
+}
+
+impl MixerControl {
+    fn controls(&mut self) -> impl Iterator<Item = &mut NodeControl> {
+        self.strips
+            .iter_mut()
+            .chain(&mut self.groups)
+            .chain(&mut self.buses)
+    }
+
+    /// Submit a complete snapshot. Keep cloned send handles for live edits.
+    pub fn route(&mut self, routes: Vec<Route>) -> Result<(), RoutingError> {
+        let layout = self.layout;
+        let plan = Plan::compile(layout, &routes, self.controls().map(|node| node.fx.latency))?;
+        self.ready.push(plan).map_err(|_| RoutingError::Busy)?;
+        self.routes = routes;
+        Ok(())
+    }
+
+    /// Run on the control thread every tick. Backpressure leaves FX edits staged.
+    pub fn service(&mut self) {
+        let mut old = self.retired.pop().ok();
+        let mut changed = false;
+        for (i, node) in self.controls().enumerate() {
+            node.fx.retired = old
+                .as_mut()
+                .and_then(|plan| plan.chains.get_mut(i))
+                .and_then(Option::take);
+            node.fx.flush();
+            changed |= node.fx.staged.is_some();
+        }
+        if !changed || self.ready.is_full() {
+            return;
+        }
+        let latencies: Vec<_> = self
+            .controls()
+            .map(|node| {
+                node.fx
+                    .staged
+                    .as_ref()
+                    .map_or(node.fx.latency, |fx| fx.latency_samples())
+            })
+            .collect();
+        let Ok(mut plan) = Plan::compile(self.layout, &self.routes, latencies.into_iter()) else {
+            return;
+        };
+        for (node, slot) in self.controls().zip(&mut plan.chains) {
+            *slot = node.fx.staged.take();
+            if let Some(chain) = slot {
+                node.fx.latency = chain.latency_samples();
+            }
+        }
+        // Only this producer can fill the queue after the capacity check.
+        let _ = self.ready.push(plan);
+    }
+}
+
+pub struct MixerGraph {
+    nodes: Vec<Node>,
+    plans: Handoff<Plan>,
+    layout: Layout,
+    capacity: usize,
+    rendered: usize,
+}
+
+impl MixerGraph {
+    pub fn new(
+        strips: Vec<FxChain>,
+        buses: Vec<FxChain>,
+    ) -> Result<(MixerControl, Self), ChainError> {
+        Self::with_groups(strips, vec![], buses, DEFAULT_MAX_PDC)
+    }
+
+    /// Prepare fixed node counts. The ceiling applies per incoming path in samples.
+    pub fn with_groups(
+        strips: Vec<FxChain>,
+        groups: Vec<FxChain>,
+        buses: Vec<FxChain>,
+        max_delay: usize,
+    ) -> Result<(MixerControl, Self), ChainError> {
+        let first = strips.first().ok_or(ChainError::InvalidConfig)?;
+        let capacity = first.dry_left.len();
+        let rate = first.sample_rate;
+        let layout = Layout {
+            inputs: strips.len(),
+            groups: groups.len(),
+            outputs: buses.len(),
+            max_delay,
+        };
+        if buses.is_empty() {
+            return Err(ChainError::Incompatible);
+        }
+        let mut nodes = Vec::new();
+        let mut chains = Vec::new();
+        let mut prepare = |chains_in: Vec<FxChain>| -> Result<Box<[NodeControl]>, ChainError> {
+            chains_in
+                .into_iter()
+                .map(|chain| {
+                    if chain.sample_rate != rate || chain.dry_left.len() != capacity {
+                        return Err(ChainError::Incompatible);
+                    }
+                    let fader = Arc::new(Fader::default());
+                    let meter = Arc::new(Meter::default());
+                    nodes.push(Node {
+                        left: vec![0.; capacity],
+                        right: vec![0.; capacity],
+                        fader: Arc::clone(&fader),
+                        meter: Arc::clone(&meter),
+                    });
+                    let fx = MixerFxControl {
+                        publisher: ChainPublisher::new((rate, capacity)),
+                        latency: chain.latency_samples(),
+                        staged: None,
+                        retired: None,
+                    };
+                    chains.push(Some(Arc::new(chain)));
+                    Ok(NodeControl { fx, fader, meter })
+                })
+                .collect()
+        };
+        let strips = prepare(strips)?;
+        let groups = prepare(groups)?;
+        let buses = prepare(buses)?;
+        let (ready, retired, plans) = Handoff::new(Plan::initial(chains));
+        Ok((
+            MixerControl {
+                strips,
+                groups,
+                buses,
+                ready,
+                retired,
+                routes: vec![],
+                layout,
+            },
+            Self {
+                nodes,
+                plans,
+                layout,
+                capacity,
+                rendered: 0,
+            },
+        ))
+    }
+
+    /// Fill the first n samples of every input before processing n frames.
+    pub fn input(&mut self, strip: usize) -> Option<(&mut [f32], &mut [f32])> {
+        let node = self.nodes[..self.layout.inputs].get_mut(strip)?;
+        Some((&mut node.left, &mut node.right))
+    }
+
+    pub fn output(&self, bus: usize) -> Option<(&[f32], &[f32])> {
+        let node = self
+            .nodes
+            .get(self.layout.index(BusId::Output(bus).into()).ok()?)?;
+        Some((&node.left[..self.rendered], &node.right[..self.rendered]))
+    }
+
+    pub fn process(&mut self, n: usize) -> Result<(), ChainError> {
+        self.rendered = 0;
+        if n > self.capacity {
+            return Err(ChainError::InvalidBlock);
+        }
+        self.plans.update_with(Plan::activate);
+        for node in &mut self.nodes[self.layout.inputs..] {
+            node.left[..n].fill(0.);
+            node.right[..n].fill(0.);
+        }
+        self.plans.active.render(&mut self.nodes, n)?;
+        self.rendered = n;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
