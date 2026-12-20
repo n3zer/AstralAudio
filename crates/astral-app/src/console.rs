@@ -20,6 +20,7 @@ pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
         .into(),
         gain: 1.,
         mute: false,
+        signal_mode: SignalMode::Stereo,
         sends: vec![],
         chain: ChainPreset::default(),
     }
@@ -133,6 +134,14 @@ impl Audio {
         Some(lookup(control, node(session, c)))
     }
 }
+pub fn channel_mode(mode: SignalMode) -> ChannelMode {
+    match mode {
+        SignalMode::Stereo => ChannelMode::Stereo,
+        SignalMode::Left => ChannelMode::Left,
+        SignalMode::Right => ChannelMode::Right,
+        SignalMode::Mono => ChannelMode::Mono,
+    }
+}
 fn lookup(control: &MixerControl, id: NodeId) -> &NodeControl {
     match id {
         NodeId::Input(ChannelId(i)) => &control.strips[i],
@@ -179,6 +188,7 @@ impl Audio {
                 let control = lookup(&ctrl, node(session, c));
                 control.fader.set_gain(c.gain);
                 control.fader.set_mute(c.mute);
+                control.set_mode(channel_mode(c.signal_mode));
             }
             ctrl.route(routes.clone())?;
             Ok((ctrl, graph))
@@ -224,6 +234,7 @@ impl Audio {
             let ctrl = self.control(session, c).ok_or("Offline")?;
             ctrl.fader.set_gain(c.gain);
             ctrl.fader.set_mute(c.mute);
+            ctrl.set_mode(channel_mode(c.signal_mode));
             let publisher = ctrl.fx.publisher();
             publisher.publish(Arc::new(self.chain(
                 &mut session.channels[i],

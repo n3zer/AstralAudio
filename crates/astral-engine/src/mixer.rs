@@ -3,7 +3,7 @@ use crate::{ChainError, ChainPublisher, DelayLine, FxChain, swap::Handoff};
 use rtrb::{Consumer, Producer};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed},
 };
 use thiserror::Error;
 
@@ -46,9 +46,31 @@ struct Meter {
     peak_r: AtomicU32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ChannelMode {
+    #[default]
+    Stereo = 0,
+    Left = 1,
+    Right = 2,
+    Mono = 3,
+}
+
+impl ChannelMode {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Left,
+            2 => Self::Right,
+            3 => Self::Mono,
+            _ => Self::Stereo,
+        }
+    }
+}
+
 pub struct NodeControl {
     pub fx: MixerFxControl,
     pub fader: Arc<Fader>,
+    mode: Arc<AtomicU8>,
     meter: Arc<Meter>,
 }
 
@@ -59,6 +81,15 @@ impl NodeControl {
             f32::from_bits(self.meter.peak_l.load(Relaxed)),
             f32::from_bits(self.meter.peak_r.load(Relaxed)),
         )
+    }
+
+    // Signal mode is an independent scalar control, not a publication barrier.
+    pub fn set_mode(&self, mode: ChannelMode) {
+        self.mode.store(mode as u8, Relaxed);
+    }
+
+    pub fn mode(&self) -> ChannelMode {
+        ChannelMode::from_u8(self.mode.load(Relaxed))
     }
 }
 
@@ -94,10 +125,26 @@ pub struct ChannelStrip {
     left: Vec<f32>,
     right: Vec<f32>,
     fader: Arc<Fader>,
+    mode: Arc<AtomicU8>,
     meter: Arc<Meter>,
 }
 
 impl ChannelStrip {
+    fn apply_mode(&mut self, n: usize) {
+        match ChannelMode::from_u8(self.mode.load(Relaxed)) {
+            ChannelMode::Stereo => {}
+            ChannelMode::Left => self.right[..n].copy_from_slice(&self.left[..n]),
+            ChannelMode::Right => self.left[..n].copy_from_slice(&self.right[..n]),
+            ChannelMode::Mono => {
+                for (l, r) in self.left[..n].iter_mut().zip(&mut self.right[..n]) {
+                    let sum = (*l + *r) * 0.5;
+                    *l = sum;
+                    *r = sum;
+                }
+            }
+        }
+    }
+
     fn apply_fader(&mut self, n: usize) {
         let gain = self.fader.level();
         for (samples, meter) in [
@@ -316,11 +363,13 @@ impl MixerGraph {
                         return Err(ChainError::Incompatible);
                     }
                     let fader = Arc::new(Fader::default());
+                    let mode = Arc::new(AtomicU8::new(ChannelMode::Stereo as u8));
                     let meter = Arc::new(Meter::default());
                     nodes.push(Node {
                         left: vec![0.; capacity],
                         right: vec![0.; capacity],
                         fader: Arc::clone(&fader),
+                        mode: Arc::clone(&mode),
                         meter: Arc::clone(&meter),
                     });
                     let fx = MixerFxControl {
@@ -330,7 +379,12 @@ impl MixerGraph {
                         retired: None,
                     };
                     chains.push(Some(Arc::new(chain)));
-                    Ok(NodeControl { fx, fader, meter })
+                    Ok(NodeControl {
+                        fx,
+                        fader,
+                        mode,
+                        meter,
+                    })
                 })
                 .collect()
         };

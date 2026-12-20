@@ -81,6 +81,14 @@ pub enum Tap {
     Pre,
     Post,
 }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SignalMode {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+    Mono,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SendPreset {
     pub destination: u32,
@@ -96,6 +104,8 @@ pub struct ChannelPreset {
     pub device_label: String,
     pub gain: f32,
     pub mute: bool,
+    #[serde(default)]
+    pub signal_mode: SignalMode,
     pub sends: Vec<SendPreset>,
     pub chain: ChainPreset,
 }
@@ -295,6 +305,11 @@ mod tests {
                     device_label: "Default".into(),
                     gain: 0.5,
                     mute: i == 2,
+                    signal_mode: match i {
+                        0 => SignalMode::Stereo,
+                        1 => SignalMode::Left,
+                        _ => SignalMode::Mono,
+                    },
                     sends: if i == 0 {
                         vec![]
                     } else {

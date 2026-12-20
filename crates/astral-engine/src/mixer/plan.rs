@@ -124,6 +124,7 @@ impl Plan {
         }
         for &src in &self.order {
             let node = &mut nodes[src];
+            node.apply_mode(n);
             let fx = self.chains[src]
                 .as_mut()
                 .and_then(Arc::get_mut)

@@ -11,10 +11,12 @@ export interface Level {
   gain: number;
   mute: boolean;
 }
+export type SignalMode = "Stereo" | "Left" | "Right" | "Mono";
 export interface Channel extends Level {
   id: number;
   role: "Input" | "Group" | "Output";
   name: string;
+  signal_mode: SignalMode;
   device: Device;
   slots: {
     name: string;
@@ -137,6 +139,15 @@ export function adjust(i: number, j: number | null, patch: Partial<Level>) {
       ? { ...c, ...patch }
       : { ...c, sends: c.sends.with(j, { ...c.sends[j], ...patch }) };
   control(i, channel, { Fader: [i, j, level.gain, level.mute] });
+}
+export function setMode(i: number, mode: SignalMode) {
+  const data = state.data!;
+  const channel = { ...data.channels[i], signal_mode: mode };
+  update({ data: { ...data, channels: data.channels.with(i, channel) } });
+  invoke("set_channel_mode", { i, mode }).catch((e) => {
+    fail(e);
+    void hydrate().catch(fail);
+  });
 }
 export function mix(
   i: number,

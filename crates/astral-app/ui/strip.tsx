@@ -6,8 +6,10 @@ import {
   edit,
   file,
   mix,
+  setMode,
   type Channel,
   type Level,
+  type SignalMode,
 } from "./model";
 import { Handle, useTarget } from "./drag";
 
@@ -150,6 +152,13 @@ function Insert({ c, i, j }: { j: number } & Props) {
             value={s.wet}
             aria-label={s.name + " wet mix"}
             aria-valuetext={Math.round(100 * s.wet) + "% wet"}
+            title="Double-click or Alt+Right-Click to reset to 100%"
+            onDoubleClick={() => mix(i, j, { wet: 1 })}
+            onContextMenu={(e) => {
+              if (!e.altKey) return;
+              e.preventDefault();
+              mix(i, j, { wet: 1 });
+            }}
             onChange={(e) => mix(i, j, { wet: e.target.valueAsNumber })}
           />
           <output>{Math.round(s.wet * 100)}%</output>
@@ -190,7 +199,37 @@ function db(gain: number) {
 const floor = -66;
 const ceiling = 6.02;
 const position = (dB: number) => ((dB - floor) / (ceiling - floor)) * 100 + "%";
-const marks = [ceiling, 0, -6, -12, -24, -36, -48, -60, floor];
+const marks = [ceiling, 0, -12, -24, -48, floor];
+
+const signalModes: [SignalMode, string, string][] = [
+  ["Stereo", "ST", "Stereo"],
+  ["Left", "L", "Left -> Mono"],
+  ["Right", "R", "Right -> Mono"],
+  ["Mono", "M", "Mono Sum"],
+];
+
+function SignalModeControl({ c, i }: Props) {
+  return (
+    <div
+      className="signal-mode"
+      role="group"
+      aria-label={c.name + " signal mode"}
+    >
+      {signalModes.map(([mode, label, hint]) => (
+        <button
+          key={mode}
+          type="button"
+          title={hint}
+          aria-label={c.name + " " + hint}
+          aria-pressed={c.signal_mode === mode}
+          onClick={() => setMode(i, mode)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function Fader({
   level,
@@ -219,8 +258,13 @@ function Fader({
       aria-orientation={channel ? "vertical" : "horizontal"}
       aria-label={name + " gain"}
       aria-valuetext={db(gain)}
-      title="Double-click for unity"
+      title="Double-click or Alt+Right-Click to reset to 0 dB"
       onDoubleClick={() => adjust(i, j, { gain: 1 })}
+      onContextMenu={(e) => {
+        if (!e.altKey) return;
+        e.preventDefault();
+        adjust(i, j, { gain: 1 });
+      }}
       onChange={(e) => {
         const n = e.target.valueAsNumber;
         const next = !channel
@@ -344,11 +388,14 @@ export function Strip({
             </h3>
             {c.role !== "Input" && <DeviceControl c={c} i={i} />}
           </div>
-          <Inline
-            value={c.name}
-            label="Channel name"
-            save={(name) => act({ Rename: [i, name] })}
-          />
+          <div className="name-row">
+            <Inline
+              value={c.name}
+              label="Channel name"
+              save={(name) => act({ Rename: [i, name] })}
+            />
+            <SignalModeControl c={c} i={i} />
+          </div>
         </div>
       </header>
       <div className="routing">

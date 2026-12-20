@@ -43,6 +43,7 @@ enum Action {
     Rename(usize, String),
     Device(usize, Device),
     Fader(usize, Option<usize>, f32, bool),
+    Mode(usize, SignalMode),
     Mix(usize, usize, f32, bool),
     Save(PathBuf, Option<usize>),
     Locate(usize, usize, PathBuf),
@@ -72,7 +73,8 @@ impl Console {
                     .collect();
                 json!({
                     "id": c.id, "role": c.role, "name": c.name,
-                    "gain": c.gain, "mute": c.mute, "sends": c.sends, "slots": slots,
+                    "gain": c.gain, "mute": c.mute, "signal_mode": c.signal_mode,
+                    "sends": c.sends, "slots": slots,
                     "device": self.audio.devices.get(&c.id).cloned().unwrap_or_default()
                 })
             })
@@ -132,6 +134,7 @@ impl Console {
                 channel_at(*i)?.sends.get(*j).ok_or("Send changed")?;
             }
             Action::Fader(i, None, ..)
+            | Action::Mode(i, _)
             | Action::Rename(i, _)
             | Action::Device(i, _)
             | Action::File(_, Some(i))
@@ -181,6 +184,12 @@ impl Console {
                         ctrl.fader.set_gain(gain);
                         ctrl.fader.set_mute(mute);
                     }
+                }
+            }
+            Action::Mode(i, mode) => {
+                s.channels[i].signal_mode = mode;
+                if let Some(ctrl) = self.audio.control(s, &s.channels[i]) {
+                    ctrl.set_mode(channel_mode(mode));
                 }
             }
             Action::Mix(i, j, wet, bypass) => {
@@ -343,6 +352,12 @@ fn change(app: AppHandle, action: Action) -> Reply {
     result
 }
 #[tauri::command]
+fn set_channel_mode(app: AppHandle, i: usize, mode: SignalMode) -> Reply {
+    locked(&app)
+        .apply(Action::Mode(i, mode))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
 fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
     let mut c = locked(&app);
     if c.editing.is_some() {
@@ -484,6 +499,7 @@ pub fn run() -> Result {
         .invoke_handler(tauri::generate_handler![
             get_state_snapshot,
             change,
+            set_channel_mode,
             edit,
             choose
         ])
@@ -650,6 +666,30 @@ mod tests {
         let path = std::env::temp_dir().join(format!("astral-missing-{}.json", std::process::id()));
         c.apply(Action::Save(path.clone(), None))?;
         assert_eq!(SessionPreset::load(&path)?.channels[1].chain.slots, [slot]);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn signal_mode_persists_and_defaults_for_legacy_presets() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-mode-{}.astral", std::process::id()));
+        let mut c = offline();
+        c.apply(Action::Mode(0, SignalMode::Left))?;
+        c.apply(Action::Mode(1, SignalMode::Mono))?;
+        assert_eq!(c.snapshot()["channels"][0]["signal_mode"], "Left");
+        assert_eq!(c.snapshot()["channels"][1]["signal_mode"], "Mono");
+        assert_eq!(c.snapshot()["channels"][2]["signal_mode"], "Stereo");
+        c.apply(Action::Save(path.clone(), None))?;
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(json["channels"][0]["signal_mode"], "Left");
+        assert_eq!(json["channels"][1]["signal_mode"], "Mono");
+        if let Some(obj) = json["channels"][0].as_object_mut() {
+            obj.remove("signal_mode");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let loaded = SessionPreset::load(&path)?;
+        assert_eq!(loaded.channels[0].signal_mode, SignalMode::Stereo);
+        assert_eq!(loaded.channels[1].signal_mode, SignalMode::Mono);
         std::fs::remove_file(path)?;
         Ok(())
     }

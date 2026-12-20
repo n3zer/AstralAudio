@@ -225,7 +225,8 @@ function App() {
           role={error && notice ? "alert" : "status"}
           title={error || notice}
         >
-          {notice || "Drag a grip to move · Double-click a fader for 0 dB"}
+          {notice ||
+            "Drag a grip to move · Double-click or Alt+Right-Click a fader to reset"}
         </span>
         <span className="ml-auto">{data.channels.length} channels</span>
       </footer>

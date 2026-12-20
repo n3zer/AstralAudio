@@ -268,3 +268,68 @@ fn plan_replacement_preserves_audio_in_flight() -> TestResult {
     assert_eq!((l[17], r[17]), (2., -2.));
     Ok(())
 }
+
+struct Capture {
+    seen: Arc<std::sync::Mutex<Vec<(f32, f32)>>>,
+}
+
+impl AudioPlugin for Capture {
+    fn prepare(&mut self, _: u32, _: usize) {}
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn reset(&mut self) {}
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.clear();
+            seen.extend(left.iter().copied().zip(right.iter().copied()));
+        }
+    }
+}
+
+#[test]
+fn channel_modes_apply_before_inserts() -> TestResult {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let strip = FxChain::new(
+        vec![FxSlot::new(Capture {
+            seen: Arc::clone(&seen),
+        })],
+        48000,
+        4,
+    )?;
+    let bus = FxChain::new(vec![], 48000, 4)?;
+    let (mut ui, mut graph) = MixerGraph::new(vec![strip], vec![bus])?;
+    ui.route(vec![Route::new(0, 0)])?;
+
+    let cases = [
+        (ChannelMode::Stereo, [1.0, 0.2], [0.0, 0.8]),
+        (ChannelMode::Left, [1.0, 0.2], [1.0, 0.2]),
+        (ChannelMode::Right, [0.0, 0.8], [0.0, 0.8]),
+        (ChannelMode::Mono, [0.5, 0.5], [0.5, 0.5]),
+    ];
+
+    assert_eq!(ui.strips[0].mode(), ChannelMode::Stereo);
+    for (mode, expected_l, expected_r) in cases {
+        ui.strips[0].set_mode(mode);
+        assert_eq!(ui.strips[0].mode(), mode);
+        let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+        l[..2].copy_from_slice(&[1.0, 0.2]);
+        r[..2].copy_from_slice(&[0.0, 0.8]);
+        graph.process(2)?;
+        assert_eq!(
+            graph.output(0),
+            Some((&expected_l[..], &expected_r[..])),
+            "output mismatch for {mode:?}"
+        );
+        let observed = seen.lock().map_err(|_| "capture mutex poisoned")?.clone();
+        assert_eq!(
+            observed,
+            vec![
+                (expected_l[0], expected_r[0]),
+                (expected_l[1], expected_r[1])
+            ],
+            "insert input mismatch for {mode:?}"
+        );
+    }
+    Ok(())
+}
