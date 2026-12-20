@@ -11,9 +11,18 @@ fn mono_capture_chunked_stereo_playback_and_xruns() -> Result<(), LiveError> {
     ui.strips[0].fader.set_gain(0.5);
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
-        rx,
-        converter: StereoResampler::new(48000, 48000)?,
+        captures: vec![CaptureSlot {
+            rx,
+            converter: StereoResampler::new(48000, 48000)?,
+            scratch: vec![[0.; 2]; 2],
+        }],
+        feeds: vec![StripFeed {
+            target: FeedTarget::Input(0),
+            capture: Some(0),
+        }],
         graph,
+        outputs: vec![0],
+        sinks: vec![],
         channels: 2,
         block: 2,
     };
@@ -84,11 +93,20 @@ fn mixed_rate_playback_tracks_a_fast_capture_clock() -> Result<(), LiveError> {
     )?;
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
-        rx,
+        captures: vec![CaptureSlot {
+            rx,
+            converter: StereoResampler::new(48000, 44100)?,
+            scratch: vec![[0.; 2]; 128],
+        }],
+        feeds: vec![StripFeed {
+            target: FeedTarget::Input(0),
+            capture: Some(0),
+        }],
         graph,
+        outputs: vec![0],
+        sinks: vec![],
         channels: 2,
         block: 128,
-        converter: StereoResampler::new(48000, 44100)?,
     };
     capture(&[0.5; 544], 1, &mut tx, &stats);
     let mut data = [0.; 882];
@@ -102,5 +120,266 @@ fn mixed_rate_playback_tracks_a_fast_capture_clock() -> Result<(), LiveError> {
     assert_eq!((d.underruns, d.overruns), (0, 0));
     assert!((200..=450).contains(&d.drift_ppm));
     assert_eq!(data, [0.5; 882]);
+    Ok(())
+}
+
+#[test]
+fn missing_and_independent_strip_feeds_render_cleanly() -> Result<(), LiveError> {
+    let stats = Stats::default();
+    let (mut tx_a, rx_a) = RingBuffer::new(16);
+    let (mut ui, graph) = MixerGraph::new(
+        vec![
+            FxChain::new(vec![], 48000, 4)?,
+            FxChain::new(vec![], 48000, 4)?,
+        ],
+        vec![FxChain::new(vec![], 48000, 4)?],
+    )?;
+    ui.route(vec![Route::new(0, 0), Route::new(1, 0)])?;
+    let mut playback = Playback {
+        captures: vec![CaptureSlot {
+            rx: rx_a,
+            converter: StereoResampler::new(48000, 48000)?,
+            scratch: vec![[0.; 2]; 4],
+        }],
+        // Strip 0 uses a missing/unassigned device (silence); strip 1 reads capture 0.
+        feeds: vec![
+            StripFeed {
+                target: FeedTarget::Input(0),
+                capture: None,
+            },
+            StripFeed {
+                target: FeedTarget::Input(1),
+                capture: Some(0),
+            },
+        ],
+        graph,
+        outputs: vec![0],
+        sinks: vec![],
+        channels: 2,
+        block: 4,
+    };
+    capture(
+        &[0.25, -0.5, 0.25, -0.5, 0.25, -0.5, 0.25, -0.5],
+        2,
+        &mut tx_a,
+        &stats,
+    );
+    let mut out = [9.; 8];
+    playback.render(&mut out, &stats);
+    // First two frames are resampler warmup zeros; subsequent frames match strip 1 only.
+    assert_eq!(&out[..4], &[0., 0., 0., 0.]);
+    assert!((out[4] - 0.25).abs() < 1e-5 && (out[5] + 0.5).abs() < 1e-5);
+    assert_eq!(stats.read(1.).underruns, 0);
+    // When all strips are missing/unassigned, playback outputs pure silence without panicking.
+    playback.feeds = vec![
+        StripFeed {
+            target: FeedTarget::Input(0),
+            capture: None,
+        },
+        StripFeed {
+            target: FeedTarget::Input(1),
+            capture: None,
+        },
+    ];
+    playback.render(&mut out, &stats);
+    assert_eq!(out, [0.; 8]);
+    Ok(())
+}
+
+#[test]
+fn group_bus_hybrid_capture_sums_with_sends_before_mode_and_fx() -> Result<(), LiveError> {
+    use astral_engine::mixer::{BusId, ChannelId, ChannelMode, SendTap};
+    let stats = Stats::default();
+    let (mut tx_in, rx_in) = RingBuffer::new(16);
+    let (mut tx_bus, rx_bus) = RingBuffer::new(16);
+    let (mut ui, graph) = MixerGraph::with_groups(
+        vec![FxChain::new(vec![], 48000, 4)?],
+        vec![FxChain::new(vec![], 48000, 4)?],
+        vec![FxChain::new(vec![], 48000, 4)?],
+        128,
+    )?;
+    // Send Input 0 -> Group 0 -> Output 0; apply Left->Mono on Group 0 so we prove
+    // signal_mode runs after summing hardware input + incoming send.
+    ui.groups[0].set_mode(ChannelMode::Left);
+    ui.route(vec![
+        Route::between(ChannelId(0), BusId::Group(0), SendTap::PostFader),
+        Route::between(BusId::Group(0), BusId::Output(0), SendTap::PostFader),
+    ])?;
+    let mut playback = Playback {
+        captures: vec![
+            CaptureSlot {
+                rx: rx_in,
+                converter: StereoResampler::new(48000, 48000)?,
+                scratch: vec![[0.; 2]; 4],
+            },
+            CaptureSlot {
+                rx: rx_bus,
+                converter: StereoResampler::new(48000, 48000)?,
+                scratch: vec![[0.; 2]; 4],
+            },
+        ],
+        feeds: vec![
+            StripFeed {
+                target: FeedTarget::Input(0),
+                capture: Some(0),
+            },
+            StripFeed {
+                target: FeedTarget::Group(0),
+                capture: Some(1),
+            },
+        ],
+        graph,
+        outputs: vec![0],
+        sinks: vec![],
+        channels: 2,
+        block: 4,
+    };
+    // Input sends (L=0.2, R=0.9), Bus hardware input is (L=0.3, R=0.1).
+    // Summed before mode: (L=0.5, R=1.0). Left->Mono mode produces (L=0.5, R=0.5).
+    capture(
+        &[0.2, 0.9, 0.2, 0.9, 0.2, 0.9, 0.2, 0.9],
+        2,
+        &mut tx_in,
+        &stats,
+    );
+    capture(
+        &[0.3, 0.1, 0.3, 0.1, 0.3, 0.1, 0.3, 0.1],
+        2,
+        &mut tx_bus,
+        &stats,
+    );
+    let mut out = [0.; 8];
+    playback.render(&mut out, &stats);
+    assert!((out[4] - 0.5).abs() < 1e-5 && (out[5] - 0.5).abs() < 1e-5);
+
+    // Unassigned bus (capture: None) behaves purely as a send-summing bus.
+    playback.feeds = vec![
+        StripFeed {
+            target: FeedTarget::Input(0),
+            capture: Some(0),
+        },
+        StripFeed {
+            target: FeedTarget::Group(0),
+            capture: None,
+        },
+    ];
+    capture(
+        &[0.4, 0.0, 0.4, 0.0, 0.4, 0.0, 0.4, 0.0],
+        2,
+        &mut tx_in,
+        &stats,
+    );
+    playback.render(&mut out, &stats);
+    assert!((out[4] - 0.4).abs() < 1e-5 && (out[5] - 0.4).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn output_plan_dedupes_shared_devices_and_flags_missing_default() {
+    let sources = [
+        OutputSource::Default,
+        OutputSource::Device("Speakers".into()),
+        OutputSource::None,
+        OutputSource::Device("Headphones".into()),
+        OutputSource::Device("Headphones".into()),
+    ];
+    let plan = plan_outputs(&sources, Some("Speakers"));
+    assert_eq!(plan.devices, ["Speakers", "Headphones"]);
+    assert_eq!(plan.targets, [Some(0), Some(0), None, Some(1), Some(1)]);
+    assert!(plan.missing.is_empty());
+
+    // Without a system default, only buses following the default go missing.
+    let plan = plan_outputs(&sources, None);
+    assert_eq!(plan.devices, ["Speakers", "Headphones"]);
+    assert_eq!(plan.targets, [None, Some(0), None, Some(1), Some(1)]);
+    assert_eq!(plan.missing, [0]);
+}
+
+#[test]
+fn multi_output_render_feeds_primary_and_sinks_and_skips_missing() -> Result<(), LiveError> {
+    use astral_engine::mixer::{BusId, ChannelId, SendTap};
+    let stats = Stats::default();
+    let (mut tx_in, rx_in) = RingBuffer::new(16);
+    let bus = || FxChain::new(vec![], 48000, 4);
+    let (mut ui, graph) = MixerGraph::with_groups(
+        vec![FxChain::new(vec![], 48000, 4)?],
+        vec![],
+        vec![bus()?, bus()?, bus()?, bus()?],
+        128,
+    )?;
+    ui.buses[2].fader.set_gain(0.5);
+    ui.buses[3].fader.set_gain(0.25);
+    ui.route(
+        (0..4)
+            .map(|b| Route::between(ChannelId(0), BusId::Output(b), SendTap::PostFader))
+            .collect(),
+    )?;
+    let (sink_tx, mut sink_rx) = RingBuffer::new(4);
+    let mut playback = Playback {
+        captures: vec![CaptureSlot {
+            rx: rx_in,
+            converter: StereoResampler::new(48000, 48000)?,
+            scratch: vec![[0.; 2]; 4],
+        }],
+        feeds: vec![StripFeed {
+            target: FeedTarget::Input(0),
+            capture: Some(0),
+        }],
+        graph,
+        // Bus 0 drives the clock device; bus 1 is missing (no sink); buses 2+3 share a sink.
+        outputs: vec![0],
+        sinks: vec![OutputSink {
+            buses: vec![2, 3],
+            tx: sink_tx,
+            scratch: vec![[0.; 2]; 4],
+        }],
+        channels: 2,
+        block: 4,
+    };
+    capture(
+        &[0.4, -0.4, 0.4, -0.4, 0.4, -0.4, 0.4, -0.4],
+        2,
+        &mut tx_in,
+        &stats,
+    );
+    let mut out = [9.; 8];
+    playback.render(&mut out, &stats);
+    assert!((out[4] - 0.4).abs() < 1e-5 && (out[5] + 0.4).abs() < 1e-5);
+    let sunk: Vec<Frame> = std::iter::from_fn(|| sink_rx.pop().ok()).collect();
+    assert_eq!(sunk.len(), 4);
+    assert!((sunk[2][0] - 0.3).abs() < 1e-5 && (sunk[2][1] + 0.3).abs() < 1e-5);
+
+    // A stalled or disconnected sink (full ring) drops frames without disturbing the clock device.
+    capture(
+        &[0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+        2,
+        &mut tx_in,
+        &stats,
+    );
+    playback.render(&mut out, &stats);
+    playback.render(&mut out, &stats);
+    assert!(out.iter().all(|s| s.is_finite()));
+    assert_eq!(sink_rx.slots(), 4);
+    Ok(())
+}
+
+#[test]
+fn sink_playback_resamples_and_silences_on_starvation() -> Result<(), LiveError> {
+    let (mut tx, rx) = RingBuffer::new(64);
+    for _ in 0..32 {
+        let _ = tx.push([0.5, -0.5]);
+    }
+    let mut sink = SinkPlayback {
+        rx,
+        converter: StereoResampler::new(48000, 44100)?,
+        channels: 1,
+    };
+    let mut data = [9.; 128];
+    sink.render(&mut data);
+    assert!(data.iter().all(|s| s.is_finite() && s.abs() <= 0.5));
+    // Empty ring renders silence instead of stale or garbage samples.
+    let mut tail = [9.; 64];
+    sink.render(&mut tail);
+    assert_eq!(tail[63], 0.);
     Ok(())
 }

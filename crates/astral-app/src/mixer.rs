@@ -48,12 +48,18 @@ enum Action {
     File(PathBuf, Option<usize>),
     Monitor,
     AddBus,
+    AddOutput,
     DeleteBus(usize),
     Rename(usize, String),
     Pin(usize, bool),
     Device(usize, Device),
+    InputDevice(usize, Option<String>),
+    OutputDevice(usize, Option<String>),
     Fader(usize, Option<usize>, f32, bool),
+    Solo(usize, bool),
+    Pan(usize, f32),
     Mode(usize, SignalMode),
+    SafetyLimiter(bool),
     Mix(usize, usize, f32, bool),
     Save(PathBuf, Option<usize>),
     Locate(usize, usize, PathBuf),
@@ -105,8 +111,13 @@ impl Console {
                     .collect();
                 json!({
                     "id": c.id, "role": c.role, "name": c.name,
-                    "gain": c.gain, "mute": c.mute, "signal_mode": c.signal_mode,
+                    "gain": c.gain, "mute": c.mute, "solo": c.solo, "pan": c.pan,
+                    "signal_mode": c.signal_mode,
                     "pinned_right": c.pinned_right,
+                    "input_device": c.input_device,
+                    "input_missing": self.audio.missing_inputs.contains(&c.id),
+                    "output_device": c.output_device,
+                    "output_missing": self.audio.missing_outputs.contains(&c.id),
                     "sends": c.sends, "slots": slots,
                     "device": self.audio.devices.get(&c.id).cloned().unwrap_or_default()
                 })
@@ -117,11 +128,20 @@ impl Console {
             .iter()
             .map(|p| json!({"name": p.name, "vendor": p.vendor, "format": p.format}))
             .collect();
+        let latency = self.audio.live.as_ref().map(|l| {
+            compute_latency(
+                l.sample_rate,
+                l.block_size,
+                l.control.pdc_latency_samples().min(u32::MAX as usize) as u32,
+            )
+        });
         json!({
             "channels": channels, "plugins": plugins,
             "paths": self.settings.plugin_search_paths, "defaults": default_paths(),
             "rate": self.audio.live.as_ref().map(|l| l.sample_rate),
-            "start_with_windows": autostart::is_enabled()
+            "latency": latency,
+            "start_with_windows": autostart::is_enabled(),
+            "safety_limiter": self.settings.safety_limiter
         })
     }
 
@@ -138,7 +158,10 @@ impl Console {
                 && matches!(
                     action,
                     Action::AddBus
+                        | Action::AddOutput
                         | Action::DeleteBus(_)
+                        | Action::InputDevice(..)
+                        | Action::OutputDevice(..)
                         | Action::File(..)
                         | Action::Drop(Drag::Slot(..) | Drag::Plugin(_), ..)
                         | Action::Remove(..)
@@ -178,10 +201,14 @@ impl Console {
                 channel_at(*i)?.sends.get(*j).ok_or("Send changed")?;
             }
             Action::Fader(i, None, ..)
+            | Action::Solo(i, _)
+            | Action::Pan(i, _)
             | Action::Mode(i, _)
             | Action::Pin(i, _)
             | Action::DeleteBus(i)
             | Action::Rename(i, _)
+            | Action::InputDevice(i, _)
+            | Action::OutputDevice(i, _)
             | Action::Device(i, _)
             | Action::File(_, Some(i))
             | Action::Save(_, Some(i)) => {
@@ -193,7 +220,10 @@ impl Console {
     }
     fn apply(&mut self, action: Action) -> Result {
         self.validate(&action)?;
-        let marks_dirty = !matches!(action, Action::Monitor | Action::Scan(_) | Action::Save(..));
+        let marks_dirty = !matches!(
+            action,
+            Action::Monitor | Action::Scan(_) | Action::Save(..) | Action::SafetyLimiter(_)
+        );
         let s = &mut self.session;
         match action {
             Action::Rename(i, name) => {
@@ -204,6 +234,77 @@ impl Console {
             }
             Action::Pin(i, pinned) => {
                 s.channels[i].pinned_right = pinned;
+            }
+            Action::InputDevice(i, device_id) => {
+                let c = &mut s.channels[i];
+                if !matches!(c.role, Role::Input | Role::Group) {
+                    return Err("Only Input and Bus channels can select an input device".into());
+                }
+                let normalized = match (c.role, device_id.as_deref()) {
+                    (Role::Group, Some("")) => None,
+                    _ => device_id,
+                };
+                let src = channel_input_source(c.role, normalized.as_deref());
+                c.device_label = match &src {
+                    astral_io::live::InputSource::Default => "Default input".into(),
+                    astral_io::live::InputSource::None => {
+                        if c.role == Role::Group {
+                            String::new()
+                        } else {
+                            "None".into()
+                        }
+                    }
+                    astral_io::live::InputSource::Device(name) => name.clone(),
+                };
+                let id = c.id;
+                c.input_device = normalized;
+                if let Some(stream) = self.audio.live.take() {
+                    stream.stop()?;
+                    self.audio.start(s)?;
+                } else {
+                    match src {
+                        astral_io::live::InputSource::Device(name) => {
+                            let found = astral_io::input_devices()
+                                .ok()
+                                .is_some_and(|devs| devs.iter().any(|d| d.id == name));
+                            if found {
+                                self.audio.missing_inputs.remove(&id);
+                            } else {
+                                self.audio.missing_inputs.insert(id);
+                            }
+                        }
+                        _ => {
+                            self.audio.missing_inputs.remove(&id);
+                        }
+                    }
+                }
+            }
+            Action::OutputDevice(i, device_id) => {
+                let c = &mut s.channels[i];
+                if c.role != Role::Output {
+                    return Err("Only Output channels can select an output device".into());
+                }
+                // `None` is the canonical System Default binding on disk.
+                let normalized = device_id.filter(|d| d != "__default__");
+                let src = channel_output_source(c.role, normalized.as_deref());
+                c.device_label = output_label(&src);
+                let id = c.id;
+                c.output_device = normalized;
+                if let Some(stream) = self.audio.live.take() {
+                    stream.stop()?;
+                    self.audio.start(s)?;
+                } else if let astral_io::live::OutputSource::Device(name) = src {
+                    let found = astral_io::output_devices()
+                        .ok()
+                        .is_some_and(|devs| devs.iter().any(|d| d.id == name));
+                    if found {
+                        self.audio.missing_outputs.remove(&id);
+                    } else {
+                        self.audio.missing_outputs.insert(id);
+                    }
+                } else {
+                    self.audio.missing_outputs.remove(&id);
+                }
             }
             Action::Device(i, mut d) => {
                 let c = &s.channels[i];
@@ -235,6 +336,31 @@ impl Console {
                         ctrl.fader.set_mute(mute);
                     }
                 }
+            }
+            Action::Solo(i, solo) => {
+                s.channels[i].solo = solo;
+                if let Some(ctrl) = self.audio.control(s, &s.channels[i]) {
+                    ctrl.set_solo(solo);
+                }
+            }
+            Action::Pan(i, pan) => {
+                let pan = if pan.is_finite() {
+                    pan.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                s.channels[i].pan = pan;
+                if let Some(ctrl) = self.audio.control(s, &s.channels[i]) {
+                    ctrl.set_pan(pan);
+                }
+            }
+            Action::SafetyLimiter(enabled) => {
+                self.settings.safety_limiter = enabled;
+                self.audio.safety_limiter = enabled;
+                if let Some(live) = &self.audio.live {
+                    live.control.set_safety_limiter(enabled);
+                }
+                self.settings.persist()?;
             }
             Action::Mode(i, mode) => {
                 s.channels[i].signal_mode = mode;
@@ -289,11 +415,13 @@ impl Console {
             Action::Monitor => {
                 if let Some(l) = self.audio.live.take() {
                     l.stop()?;
+                    self.audio.missing_inputs.clear();
+                    self.audio.missing_outputs.clear();
                 } else {
                     self.audio.start(s)?;
                 }
             }
-            Action::AddBus => {
+            Action::AddBus | Action::AddOutput => {
                 let id = s
                     .channels
                     .iter()
@@ -302,17 +430,28 @@ impl Console {
                     .unwrap_or_default()
                     .checked_add(1)
                     .ok_or("No free channel ID")?;
-                let number = s.channels.iter().filter(|c| c.role == Role::Group).count() + 1;
+                let (role, prefix) = match action {
+                    Action::AddOutput => (Role::Output, "Output"),
+                    _ => (Role::Group, "Bus"),
+                };
+                let number = s.channels.iter().filter(|c| c.role == role).count() + 1;
                 s.channels
-                    .push(channel(id, Role::Group, &format!("Bus {number}")));
+                    .push(channel(id, role, &format!("{prefix} {number}")));
                 if let Some(stream) = self.audio.live.take() {
                     stream.stop()?;
                     self.audio.start(s)?;
                 }
             }
             Action::DeleteBus(i) => {
-                if s.channels[i].role != Role::Group {
-                    return Err("Only Bus channels can be deleted".into());
+                match s.channels[i].role {
+                    Role::Group => {}
+                    Role::Output => {
+                        let outputs = s.channels.iter().filter(|c| c.role == Role::Output);
+                        if outputs.count() <= 1 {
+                            return Err("Cannot delete the last Output bus".into());
+                        }
+                    }
+                    Role::Input => return Err("Only Bus and Output channels can be deleted".into()),
                 }
                 if s.channels.len() <= 1 {
                     return Err("Cannot delete the last channel".into());
@@ -327,6 +466,8 @@ impl Console {
                     ch.sends.retain(|send| send.destination != deleted_id);
                 }
                 self.audio.devices.remove(&deleted_id);
+                self.audio.missing_inputs.remove(&deleted_id);
+                self.audio.missing_outputs.remove(&deleted_id);
                 self.audio.missing.retain(|(id, _), _| *id != deleted_id);
                 self.audio
                     .sends
@@ -454,6 +595,64 @@ fn change(app: AppHandle, action: Action) -> Reply {
     result
 }
 #[tauri::command]
+fn list_input_devices() -> std::result::Result<Vec<Value>, String> {
+    let devices = astral_io::input_devices().map_err(|e| e.to_string())?;
+    Ok(devices
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "is_default": d.is_default,
+                "sample_rate": d.sample_rate,
+                "channels": d.channels
+            })
+        })
+        .collect())
+}
+#[tauri::command]
+fn set_channel_input(app: AppHandle, i: usize, device_id: Option<String>) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .apply(Action::InputDevice(i, device_id))
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
+fn list_output_devices() -> std::result::Result<Vec<Value>, String> {
+    let devices = astral_io::output_devices().map_err(|e| e.to_string())?;
+    Ok(devices
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "is_default": d.is_default,
+                "sample_rate": d.sample_rate,
+                "channels": d.channels
+            })
+        })
+        .collect())
+}
+#[tauri::command]
+fn set_channel_output(app: AppHandle, i: usize, device_id: Option<String>) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .apply(Action::OutputDevice(i, device_id))
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
 fn set_channel_mode(app: AppHandle, i: usize, mode: SignalMode) -> Reply {
     let mut c = locked(&app);
     let result = c.apply(Action::Mode(i, mode)).map_err(|e| e.to_string());
@@ -558,13 +757,28 @@ fn wake_service(app: &AppHandle) {
 }
 
 fn service(app: AppHandle) {
+    let mut last_latency: Option<LatencyInfo> = None;
     loop {
         let mut c = locked(&app);
         let save = c.take_autosave(false);
+        let failed = c
+            .audio
+            .live
+            .as_mut()
+            .map(|l| l.take_failed_outputs())
+            .unwrap_or_default();
+        if !failed.is_empty() {
+            let console = &mut *c;
+            console.audio.mark_failed_outputs(&console.session, &failed);
+            if let Some(w) = app.get_webview_window("mixer") {
+                let _ = w.emit("changed", Some("Output device disconnected"));
+            }
+        }
         let wait_save = c
             .dirty_since
             .map(|t| AUTOSAVE_DEBOUNCE.saturating_sub(t.elapsed()));
         let Some(live) = &mut c.audio.live else {
+            last_latency = None;
             drop(c);
             if let Some((path, bytes)) = save
                 && let Err(err) = write_atomic(&path, &bytes)
@@ -580,6 +794,11 @@ fn service(app: AppHandle) {
         };
         // Retired audio plans still need off-callback collection in tray mode.
         live.control.service();
+        let current_latency = Some(compute_latency(
+            live.sample_rate,
+            live.block_size,
+            live.control.pdc_latency_samples().min(u32::MAX as usize) as u32,
+        ));
         if !c.mixer_open {
             drop(c);
             if let Some((path, bytes)) = save
@@ -590,6 +809,8 @@ fn service(app: AppHandle) {
             std::thread::park_timeout(Duration::from_millis(250));
             continue;
         };
+        let emit_latency = current_latency != last_latency;
+        last_latency = current_latency;
         let peaks: Vec<_> = c
             .session
             .channels
@@ -608,6 +829,9 @@ fn service(app: AppHandle) {
         }
         if let Some(w) = app.get_webview_window("mixer") {
             let _ = w.emit("peaks", peaks);
+            if emit_latency {
+                let _ = w.emit("latency", current_latency);
+            }
         }
 
         std::thread::park_timeout(Duration::from_millis(33));
@@ -619,10 +843,11 @@ pub fn run(start_minimized: bool) -> Result {
     let last_session_path = Settings::config_dir()
         .ok()
         .map(|dir| dir.join("last_session.json"));
-    let (session, audio) = last_session_path.as_deref().map_or_else(
+    let (session, mut audio) = last_session_path.as_deref().map_or_else(
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
+    audio.safety_limiter = settings.safety_limiter;
     let console = Console {
         index,
         settings,
@@ -639,6 +864,10 @@ pub fn run(start_minimized: bool) -> Result {
             get_state_snapshot,
             get_autostart,
             set_autostart,
+            list_input_devices,
+            set_channel_input,
+            list_output_devices,
+            set_channel_output,
             change,
             set_channel_mode,
             edit,
@@ -964,5 +1193,255 @@ mod tests {
         assert_eq!(ids, vec![3, 2, 1, 4]);
         assert!(!c.session.channels[1].pinned_right);
         Ok(())
+    }
+
+    #[test]
+    fn input_device_persists_and_missing_device_marks_offline() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-input-{}.astral", std::process::id()));
+        let mut c = offline();
+        // Output (Master) rejects input device assignment.
+        assert!(c.apply(Action::InputDevice(2, Some("Mic".into()))).is_err());
+
+        // Selecting an unavailable device succeeds safely and marks input_missing.
+        c.apply(Action::InputDevice(
+            0,
+            Some("__nonexistent_astral_mic__".into()),
+        ))?;
+        assert_eq!(
+            c.snapshot()["channels"][0]["input_device"],
+            "__nonexistent_astral_mic__"
+        );
+        assert_eq!(c.snapshot()["channels"][0]["input_missing"], true);
+        assert_eq!(
+            channel_input_source(Role::Input, c.session.channels[0].input_device.as_deref()),
+            astral_io::live::InputSource::Device("__nonexistent_astral_mic__".into())
+        );
+
+        // Bus defaults to None (pure summing bus) and also supports input device binding.
+        assert_eq!(
+            channel_input_source(Role::Group, c.session.channels[1].input_device.as_deref()),
+            astral_io::live::InputSource::None
+        );
+        c.apply(Action::InputDevice(
+            1,
+            Some("__nonexistent_bus_mic__".into()),
+        ))?;
+        assert_eq!(
+            c.snapshot()["channels"][1]["input_device"],
+            "__nonexistent_bus_mic__"
+        );
+        assert_eq!(c.snapshot()["channels"][1]["input_missing"], true);
+
+        // Persists across save/load for both Input and Bus.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(
+            restored.channels[0].input_device.as_deref(),
+            Some("__nonexistent_astral_mic__")
+        );
+        assert_eq!(
+            restored.channels[1].input_device.as_deref(),
+            Some("__nonexistent_bus_mic__")
+        );
+
+        // Explicit None (silent) clears missing flag; Bus normalizes back to None.
+        c.apply(Action::InputDevice(0, Some(String::new())))?;
+        c.apply(Action::InputDevice(1, Some(String::new())))?;
+        assert_eq!(c.snapshot()["channels"][0]["input_missing"], false);
+        assert_eq!(c.snapshot()["channels"][1]["input_missing"], false);
+        assert_eq!(c.session.channels[1].input_device, None);
+        assert_eq!(
+            channel_input_source(Role::Input, c.session.channels[0].input_device.as_deref()),
+            astral_io::live::InputSource::None
+        );
+        assert_eq!(
+            channel_input_source(Role::Group, c.session.channels[1].input_device.as_deref()),
+            astral_io::live::InputSource::None
+        );
+
+        // Legacy preset without `input_device` defaults Input->Default and Bus->None.
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        for idx in [0, 1] {
+            if let Some(obj) = json["channels"][idx].as_object_mut() {
+                obj.remove("input_device");
+            }
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let legacy = SessionPreset::load(&path)?;
+        assert_eq!(legacy.channels[0].input_device, None);
+        assert_eq!(legacy.channels[1].input_device, None);
+        assert_eq!(
+            channel_input_source(Role::Input, legacy.channels[0].input_device.as_deref()),
+            astral_io::live::InputSource::Default
+        );
+        assert_eq!(
+            channel_input_source(Role::Group, legacy.channels[1].input_device.as_deref()),
+            astral_io::live::InputSource::None
+        );
+
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn output_device_persists_and_missing_device_marks_offline() -> Result {
+        use astral_io::live::OutputSource;
+        let path =
+            std::env::temp_dir().join(format!("astral-output-{}.astral", std::process::id()));
+        let mut c = offline();
+        // Inputs and Buses reject output device assignment.
+        assert!(
+            c.apply(Action::OutputDevice(0, Some("Speakers".into())))
+                .is_err()
+        );
+        assert!(
+            c.apply(Action::OutputDevice(1, Some("Speakers".into())))
+                .is_err()
+        );
+
+        // Master defaults to System Default; a second Output bus can be added.
+        c.apply(Action::AddOutput)?;
+        assert_eq!(c.session.channels[3].role, Role::Output);
+        assert_eq!(c.session.channels[3].name, "Output 2");
+        assert_eq!(c.snapshot()["channels"][2]["output_device"], Value::Null);
+        assert_eq!(
+            channel_output_source(Role::Output, None),
+            OutputSource::Default
+        );
+
+        // An unavailable device is accepted, marked offline, and leaves other outputs alone.
+        c.apply(Action::OutputDevice(
+            3,
+            Some("__nonexistent_astral_headphones__".into()),
+        ))?;
+        let snap = c.snapshot();
+        assert_eq!(
+            snap["channels"][3]["output_device"],
+            "__nonexistent_astral_headphones__"
+        );
+        assert_eq!(snap["channels"][3]["output_missing"], true);
+        assert_eq!(snap["channels"][2]["output_missing"], false);
+        assert_eq!(
+            c.session.channels[3].device_label,
+            "__nonexistent_astral_headphones__"
+        );
+
+        // Explicit None silences the bus and clears the offline flag.
+        c.apply(Action::OutputDevice(2, Some(String::new())))?;
+        assert_eq!(
+            channel_output_source(Role::Output, c.session.channels[2].output_device.as_deref()),
+            OutputSource::None
+        );
+
+        // Round-trips through the preset file.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(restored.channels[2].output_device.as_deref(), Some(""));
+        assert_eq!(
+            restored.channels[3].output_device.as_deref(),
+            Some("__nonexistent_astral_headphones__")
+        );
+
+        // Selecting System Default stores `None`.
+        c.apply(Action::OutputDevice(2, Some("__default__".into())))?;
+        assert_eq!(c.session.channels[2].output_device, None);
+
+        // Legacy presets without `output_device` follow the system default.
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        for idx in [2, 3] {
+            if let Some(obj) = json["channels"][idx].as_object_mut() {
+                obj.remove("output_device");
+            }
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let legacy = SessionPreset::load(&path)?;
+        assert!(legacy.channels.iter().all(|ch| ch.output_device.is_none()));
+        assert_eq!(
+            channel_output_source(Role::Output, legacy.channels[3].output_device.as_deref()),
+            OutputSource::Default
+        );
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn last_output_bus_cannot_be_deleted() -> Result {
+        let mut c = offline();
+        // Master is the only Output bus.
+        assert!(c.apply(Action::DeleteBus(2)).is_err());
+        c.apply(Action::AddOutput)?;
+        c.apply(Action::Drop(Drag::Send(0), 3, 0))?; // Input -> Output 2
+        c.apply(Action::OutputDevice(
+            3,
+            Some("__nonexistent_astral_monitors__".into()),
+        ))?;
+        // Extra Output buses delete cleanly along with sends and offline flags.
+        c.apply(Action::DeleteBus(3))?;
+        assert_eq!(c.session.channels.len(), 3);
+        assert!(
+            c.session.channels[0]
+                .sends
+                .iter()
+                .all(|s| s.destination != 4)
+        );
+        assert!(c.audio.missing_outputs.is_empty());
+        // With two outputs, either may go; the survivor is then protected.
+        c.apply(Action::AddOutput)?;
+        c.apply(Action::DeleteBus(2))?;
+        let outputs: Vec<_> = c
+            .session
+            .channels
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| ch.role == Role::Output)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(outputs.len(), 1);
+        assert!(c.apply(Action::DeleteBus(outputs[0])).is_err());
+        // Inputs remain undeletable.
+        assert!(c.apply(Action::DeleteBus(0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn solo_and_pan_persist_in_snapshot_and_preset() -> Result {
+        let path =
+            std::env::temp_dir().join(format!("astral-solo-pan-{}.astral", std::process::id()));
+        let mut c = offline();
+        c.apply(Action::Solo(0, true))?;
+        c.apply(Action::Pan(0, -0.65))?;
+        c.apply(Action::Pan(1, 2.5))?; // clamps to 1.0
+        assert_eq!(c.snapshot()["channels"][0]["solo"], true);
+        let snap_pan = c.snapshot()["channels"][0]["pan"]
+            .as_f64()
+            .ok_or("missing pan")?;
+        assert!((snap_pan + 0.65).abs() < 1e-6);
+        assert_eq!(c.snapshot()["channels"][1]["pan"], serde_json::json!(1.0));
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert!(restored.channels[0].solo);
+        assert!((restored.channels[0].pan + 0.65).abs() < 1e-6);
+        assert_eq!(restored.channels[1].pan, 1.0);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn latency_calculation_and_zero_rate_fallback() {
+        // 128 frames @ 48000 Hz = 2.6667 ms; 168 PDC samples = 3.5 ms; total = 6.1667 ms.
+        let info = compute_latency(48000, 128, 168);
+        assert_eq!(info.sample_rate, 48000);
+        assert_eq!(info.buffer_size, 128);
+        assert_eq!(info.pdc_latency_samples, 168);
+        assert!((info.buffer_latency_ms - 2.666_666_7).abs() < 1e-4);
+        assert!((info.pdc_latency_ms - 3.5).abs() < 1e-4);
+        assert!((info.total_latency_ms - 6.166_666_7).abs() < 1e-4);
+
+        // Zero sample rate yields finite 0.0 values instead of NaN / Inf.
+        let offline = compute_latency(0, 256, 64);
+        assert_eq!(offline.buffer_latency_ms, 0.0);
+        assert_eq!(offline.pdc_latency_ms, 0.0);
+        assert_eq!(offline.total_latency_ms, 0.0);
+        assert!(offline.total_latency_ms.is_finite());
     }
 }

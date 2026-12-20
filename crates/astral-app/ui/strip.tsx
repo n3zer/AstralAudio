@@ -1,29 +1,42 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cable, GripVertical, Pin, Power, Route, Save, X } from "./icons";
 import {
   act,
   adjust,
   edit,
   file,
+  listInputDevices,
+  listOutputDevices,
   mix,
+  setChannelInput,
+  setChannelOutput,
   setMode,
+  setPan,
+  setSolo,
   type Channel,
+  type InputDeviceInfo,
   type Level,
+  type OutputDeviceInfo,
   type SignalMode,
 } from "./model";
 import { Handle, useDropSide, useTarget } from "./drag";
+import { controlMenuProps, openMenu, type MenuItem } from "./menu";
 
 function Inline({
   value,
   label,
   save,
+  editing = false,
+  onDone,
 }: {
   value: string;
   label: string;
   save: (v: string) => void;
+  editing?: boolean;
+  onDone?: () => void;
 }) {
   const cancel = useRef(false);
-  const [draft, set] = useState<string | null>(null);
+  const [draft, set] = useState<string | null>(editing ? value : null);
   if (draft === null)
     return (
       <button
@@ -54,6 +67,7 @@ function Inline({
         if (e.key === "Escape") {
           cancel.current = true;
           set(null);
+          onDone?.();
           return;
         }
         if (e.key === "Enter") e.currentTarget.blur();
@@ -62,40 +76,248 @@ function Inline({
         const v = e.target.value.trim();
         set(null);
         if (!cancel.current && v && v !== value) save(v);
+        onDone?.();
       }}
     />
   );
 }
 type Props = { c: Channel; i: number };
-function DeviceControl({ c, i }: Props) {
+const DEFAULT_INPUT_VALUE = "__default__";
+
+function describeDevice(info: InputDeviceInfo) {
+  return (
+    info.name +
+    (info.sample_rate
+      ? " · " + Math.round(info.sample_rate / 1000) + " kHz"
+      : "") +
+    (info.channels ? " · " + info.channels + " ch" : "")
+  );
+}
+
+function InputDeviceSelect({ c, i }: Props) {
+  const [devices, setDevices] = useState<InputDeviceInfo[]>([]);
+  const refresh = () => {
+    void listInputDevices()
+      .then(setDevices)
+      .catch(() => {});
+  };
+  useEffect(() => {
+    refresh();
+  }, []);
+  const isGroup = c.role === "Group";
+  const selectedValue =
+    c.input_device === null
+      ? isGroup
+        ? ""
+        : DEFAULT_INPUT_VALUE
+      : c.input_device;
+  const currentInfo =
+    c.input_device &&
+    c.input_device.length > 0 &&
+    c.input_device !== DEFAULT_INPUT_VALUE
+      ? devices.find((d) => d.id === c.input_device)
+      : undefined;
+  const missingSaved =
+    !!c.input_device &&
+    c.input_device.length > 0 &&
+    c.input_device !== DEFAULT_INPUT_VALUE &&
+    !currentInfo;
+  const isDefault =
+    selectedValue === DEFAULT_INPUT_VALUE;
+  const isNone = selectedValue === "";
+  const tooltip = isDefault
+    ? "System Default input"
+    : isNone
+      ? isGroup
+        ? "No direct input (pure summing bus)"
+        : "No input assigned (silent)"
+      : c.input_missing || missingSaved
+        ? c.input_device + " (unavailable — outputting silence)"
+        : currentInfo
+          ? describeDevice(currentInfo)
+          : c.input_device!;
+  return (
+    <select
+      className="input-select"
+      aria-label={c.name + " input device"}
+      title={tooltip}
+      data-missing={c.input_missing || undefined}
+      value={selectedValue}
+      onFocus={refresh}
+      onPointerDown={refresh}
+      onChange={(e) => {
+        const value = e.target.value;
+        const next = isGroup
+          ? value === ""
+            ? null
+            : value
+          : value === DEFAULT_INPUT_VALUE
+            ? null
+            : value;
+        void setChannelInput(i, next);
+      }}
+    >
+      {isGroup ? (
+        <>
+          <option value="">None</option>
+          <option value={DEFAULT_INPUT_VALUE}>System Default</option>
+        </>
+      ) : (
+        <>
+          <option value={DEFAULT_INPUT_VALUE}>System Default</option>
+          <option value="">None</option>
+        </>
+      )}
+      {missingSaved && (
+        <option value={c.input_device!}>
+          {c.input_device} (Offline)
+        </option>
+      )}
+      {devices.map((d) => (
+        <option key={d.id} value={d.id}>
+          {d.name}
+          {d.is_default ? " (Default)" : ""}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function OutputDeviceSelect({ c, i }: Props) {
+  const [devices, setDevices] = useState<OutputDeviceInfo[]>([]);
+  const refresh = () => {
+    void listOutputDevices()
+      .then(setDevices)
+      .catch(() => {});
+  };
+  useEffect(() => {
+    refresh();
+  }, []);
+  // `null` follows the system default; "" is an intentionally silent bus.
+  const selectedValue =
+    c.output_device === null ? DEFAULT_INPUT_VALUE : c.output_device;
+  const named = !!c.output_device;
+  const currentInfo = named
+    ? devices.find((d) => d.id === c.output_device)
+    : undefined;
+  const missingSaved = named && !currentInfo;
+  const tooltip =
+    selectedValue === DEFAULT_INPUT_VALUE
+      ? "System Default output"
+      : selectedValue === ""
+        ? "No output device (bus reaches no hardware)"
+        : c.output_missing || missingSaved
+          ? c.output_device + " (unavailable — feed silenced)"
+          : currentInfo
+            ? describeDevice(currentInfo)
+            : c.output_device!;
+  return (
+    <select
+      className="input-select"
+      aria-label={c.name + " output device"}
+      title={tooltip}
+      data-missing={c.output_missing || undefined}
+      value={selectedValue}
+      onFocus={refresh}
+      onPointerDown={refresh}
+      onChange={(e) => {
+        const value = e.target.value;
+        void setChannelOutput(i, value === DEFAULT_INPUT_VALUE ? null : value);
+      }}
+    >
+      <option value={DEFAULT_INPUT_VALUE}>System Default</option>
+      <option value="">None</option>
+      {missingSaved && (
+        <option value={c.output_device!}>{c.output_device} (Offline)</option>
+      )}
+      {devices.map((d) => (
+        <option key={d.id} value={d.id}>
+          {d.name}
+          {d.is_default ? " (Default)" : ""}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// Output header: device selector plus a compact virtual-cable toggle. Renaming the
+// Windows device swaps both for an inline field so the strip width never changes.
+function OutputControls({ c, i }: Props) {
+  const [renaming, setRenaming] = useState(false);
   const d = c.device;
   const active = d.expose_as_virtual_device;
-  return (
-    <div className="device">
-      <button
-        aria-pressed={active}
-        aria-label="Virtual cable"
-        title="Windows device naming only. Driver arriving in Phase 5."
-        onClick={() =>
-          act({ Device: [i, { ...d, expose_as_virtual_device: !active }] })
-        }
-      >
-        <Cable />
-        <span>{active ? "Cable" : "Virtual cable"}</span>
-        {!active && <small>Driver · Phase 5</small>}
-      </button>
-      {active && (
+  const name = d.virtual_device_name || c.name;
+  const toggle = () =>
+    void act({ Device: [i, { ...d, expose_as_virtual_device: !active }] });
+  if (renaming)
+    return (
+      <div className="device device-rename">
         <Inline
           label="Windows device name"
-          value={d.virtual_device_name || c.name}
+          value={name}
+          editing
+          onDone={() => setRenaming(false)}
           save={(v) => act({ Device: [i, { ...d, virtual_device_name: v }] })}
         />
-      )}
-    </div>
+      </div>
+    );
+  return (
+    <>
+      <OutputDeviceSelect c={c} i={i} />
+      <button
+        type="button"
+        className="cable-btn"
+        aria-pressed={active}
+        aria-label={active ? "Virtual cable: " + name : "Virtual cable"}
+        title={
+          (active ? "Virtual cable · " + name : "Virtual cable") +
+          "\nWindows device naming only. Driver arriving in Phase 5.\nRight-click to rename."
+        }
+        onClick={toggle}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openMenu(e.clientX, e.clientY, [
+            {
+              kind: "item",
+              label: active ? "Disable virtual cable" : "Enable virtual cable",
+              action: toggle,
+            },
+            ...(active
+              ? [
+                  {
+                    kind: "item" as const,
+                    label: "Rename Windows device…",
+                    action: () => setRenaming(true),
+                  },
+                ]
+              : []),
+          ]);
+        }}
+      >
+        <Cable />
+      </button>
+    </>
   );
 }
 function Insert({ c, i, j }: { j: number } & Props) {
   const s = c.slots[j];
+  const wetMenu = controlMenuProps(
+    () => mix(i, j, { wet: 1 }),
+    () => [
+      {
+        kind: "item",
+        label: "Reset to 100%",
+        hint: "Alt+Click",
+        action: () => mix(i, j, { wet: 1 }),
+      },
+      { kind: "item", label: "Set 50%", action: () => mix(i, j, { wet: 0.5 }) },
+      {
+        kind: "item",
+        label: "Set 0% (Dry)",
+        action: () => mix(i, j, { wet: 0 }),
+      },
+    ],
+  );
   return (
     <section {...useTarget(i, j)} className="slot" data-bypassed={s.bypass}>
       <div className="slot-head">
@@ -133,7 +355,7 @@ function Insert({ c, i, j }: { j: number } & Props) {
           <button onClick={() => act({ Remove: [i, j] })}>Remove</button>
         </div>
       ) : (
-        <div className="mix">
+        <div className="mix" {...wetMenu}>
           <button
             className="power"
             title={s.bypass ? "Enable effect" : "Bypass effect"}
@@ -152,13 +374,7 @@ function Insert({ c, i, j }: { j: number } & Props) {
             value={s.wet}
             aria-label={s.name + " wet mix"}
             aria-valuetext={Math.round(100 * s.wet) + "% wet"}
-            title="Double-click or Alt+Right-Click to reset to 100%"
-            onDoubleClick={() => mix(i, j, { wet: 1 })}
-            onContextMenu={(e) => {
-              if (!e.altKey) return;
-              e.preventDefault();
-              mix(i, j, { wet: 1 });
-            }}
+            title="Double-click or Alt+Left-Click to reset to 100%"
             onChange={(e) => mix(i, j, { wet: e.target.valueAsNumber })}
           />
           <output>{Math.round(s.wet * 100)}%</output>
@@ -231,16 +447,30 @@ function SignalModeControl({ c, i }: Props) {
   );
 }
 
+function panLabel(pan: number) {
+  const pct = Math.round(Math.abs(pan) * 100);
+  if (pct === 0) return "C";
+  return pct + (pan < 0 ? "L" : "R");
+}
+
+const gainDb = (dB: number) => 10 ** (dB / 20);
+
 function Fader({
   level,
   i,
   j = null,
   name,
+  solo,
+  pan,
+  showSolo,
 }: {
   level: Level;
   i: number;
   j?: number | null;
   name: string;
+  solo?: boolean;
+  pan?: number;
+  showSolo?: boolean;
 }) {
   const { gain, mute } = level;
   const channel = j === null;
@@ -248,6 +478,96 @@ function Fader({
     gain > 0
       ? Math.min(ceiling, Math.max(floor + 0.01, 20 * Math.log10(gain)))
       : floor;
+  const faderMenu = controlMenuProps(
+    () => adjust(i, j, { gain: 1 }),
+    (): MenuItem[] =>
+      channel
+        ? [
+            {
+              kind: "item",
+              label: "Reset to 0.0 dB",
+              hint: "Alt+Click",
+              action: () => adjust(i, j, { gain: 1 }),
+            },
+            {
+              kind: "item",
+              label: "Set -6.0 dB",
+              action: () => adjust(i, j, { gain: gainDb(-6) }),
+            },
+            {
+              kind: "item",
+              label: "Set -12.0 dB",
+              action: () => adjust(i, j, { gain: gainDb(-12) }),
+            },
+            {
+              kind: "item",
+              label: "Set -∞ dB",
+              action: () => adjust(i, j, { gain: 0 }),
+            },
+            { kind: "divider" },
+            {
+              kind: "item",
+              label: "Toggle Mute",
+              action: () => adjust(i, j, { mute: !mute }),
+            },
+            ...(showSolo
+              ? [
+                  {
+                    kind: "item" as const,
+                    label: "Toggle Solo",
+                    action: () => setSolo(i, !solo),
+                  },
+                ]
+              : []),
+          ]
+        : [
+            {
+              kind: "item",
+              label: "Reset to 0.0 dB",
+              hint: "Alt+Click",
+              action: () => adjust(i, j, { gain: 1 }),
+            },
+            {
+              kind: "item",
+              label: "Set -6.0 dB",
+              action: () => adjust(i, j, { gain: gainDb(-6) }),
+            },
+            {
+              kind: "item",
+              label: "Set -12.0 dB",
+              action: () => adjust(i, j, { gain: gainDb(-12) }),
+            },
+            { kind: "divider" },
+            {
+              kind: "item",
+              label: "Toggle Pre / Post",
+              action: () => void act({ Tap: [i, j!] }),
+            },
+            {
+              kind: "item",
+              label: "Toggle Mute",
+              action: () => adjust(i, j, { mute: !mute }),
+            },
+            {
+              kind: "item",
+              label: "Remove Send",
+              action: () => void act({ Disconnect: [i, j!] }),
+            },
+          ],
+  );
+  const panMenu = controlMenuProps(
+    () => setPan(i, 0),
+    () => [
+      {
+        kind: "item",
+        label: "Center (C)",
+        hint: "Alt+Click",
+        action: () => setPan(i, 0),
+      },
+      { kind: "item", label: "Hard Left (L)", action: () => setPan(i, -1) },
+      { kind: "item", label: "Hard Right (R)", action: () => setPan(i, 1) },
+    ],
+  );
   const slider = (
     <input
       type="range"
@@ -258,13 +578,7 @@ function Fader({
       aria-orientation={channel ? "vertical" : "horizontal"}
       aria-label={name + " gain"}
       aria-valuetext={db(gain)}
-      title="Double-click or Alt+Right-Click to reset to 0 dB"
-      onDoubleClick={() => adjust(i, j, { gain: 1 })}
-      onContextMenu={(e) => {
-        if (!e.altKey) return;
-        e.preventDefault();
-        adjust(i, j, { gain: 1 });
-      }}
+      title="Double-click or Alt+Left-Click to reset to 0 dB"
       onChange={(e) => {
         const n = e.target.valueAsNumber;
         const next = !channel
@@ -273,7 +587,7 @@ function Fader({
             ? 0
             : n === ceiling
               ? 2
-              : 10 ** (n / 20);
+              : gainDb(n);
         adjust(i, j, { gain: next });
       }}
     />
@@ -286,7 +600,7 @@ function Fader({
       aria-pressed={mute}
       onClick={() => adjust(i, j, { mute: !mute })}
     >
-      {channel ? (mute ? "Muted" : "Mute") : "M"}
+      {channel ? (mute ? (showSolo ? "M" : "Muted") : showSolo ? "M" : "Mute") : "M"}
     </button>
   );
   if (!channel)
@@ -297,15 +611,46 @@ function Fader({
         <output>{db(gain)}</output>
       </>
     );
+  const p = pan ?? 0;
+  const label = panLabel(p);
   return (
     <>
-      <div className="rail">
+      <div className="rail" {...faderMenu}>
         {slider}
         <span className="cap" style={{ bottom: position(value) }} />
       </div>
+      <div className="pan-row" {...panMenu}>
+        <span>L</span>
+        <input
+          type="range"
+          min="-1"
+          max="1"
+          step="0.01"
+          value={p}
+          aria-label={name + " pan"}
+          aria-valuetext={label}
+          title={"Pan: " + label + " (Double-click or Alt+Left-Click to center)"}
+          onChange={(e) => setPan(i, e.target.valueAsNumber)}
+        />
+        <span>R</span>
+      </div>
       <div className="readout">
-        <output>{db(gain)}</output>
-        {toggle}
+        <output {...faderMenu}>{db(gain)}</output>
+        <div className="readout-actions">
+          {toggle}
+          {showSolo && (
+            <button
+              type="button"
+              className="solo"
+              title={"Solo " + name}
+              aria-label={"Solo " + name}
+              aria-pressed={!!solo}
+              onClick={() => setSolo(i, !solo)}
+            >
+              S
+            </button>
+          )}
+        </div>
       </div>
     </>
   );
@@ -352,7 +697,14 @@ function Deck({ c, i, online }: Props & { online: boolean }) {
           </i>
         </div>
       </div>
-      <Fader level={c} name={c.name} i={i} />
+      <Fader
+        level={c}
+        name={c.name}
+        i={i}
+        solo={c.solo}
+        pan={c.pan}
+        showSolo={c.role !== "Output"}
+      />
     </div>
   );
 }
@@ -368,6 +720,10 @@ export function Strip({
 }) {
   const c = channels[i];
   const dropSide = useDropSide(i);
+  const deletable =
+    c.role === "Group" ||
+    (c.role === "Output" &&
+      channels.filter((x) => x.role === "Output").length > 1);
   return (
     <article
       {...useTarget(i)}
@@ -389,7 +745,11 @@ export function Strip({
               {String(i + 1).padStart(2, "0")}
             </h3>
             <div className="identity-actions">
-              {c.role !== "Input" && <DeviceControl c={c} i={i} />}
+              {c.role === "Output" ? (
+                <OutputControls c={c} i={i} />
+              ) : (
+                <InputDeviceSelect c={c} i={i} />
+              )}
               <button
                 type="button"
                 className="pin-btn"
@@ -402,7 +762,7 @@ export function Strip({
               >
                 <Pin />
               </button>
-              {c.role === "Group" && (
+              {deletable && (
                 <button
                   type="button"
                   className="remove delete-bus"
@@ -437,8 +797,45 @@ export function Strip({
         {c.sends.map((s, j) => {
           const target =
             channels.find((x) => x.id === s.destination)?.name ?? "Unknown";
+          const sendMenu = controlMenuProps(
+            () => adjust(i, j, { gain: 1 }),
+            () => [
+              {
+                kind: "item",
+                label: "Reset to 0.0 dB",
+                hint: "Alt+Click",
+                action: () => adjust(i, j, { gain: 1 }),
+              },
+              {
+                kind: "item",
+                label: "Set -6.0 dB",
+                action: () => adjust(i, j, { gain: gainDb(-6) }),
+              },
+              {
+                kind: "item",
+                label: "Set -12.0 dB",
+                action: () => adjust(i, j, { gain: gainDb(-12) }),
+              },
+              { kind: "divider" },
+              {
+                kind: "item",
+                label: "Toggle Pre / Post",
+                action: () => void act({ Tap: [i, j] }),
+              },
+              {
+                kind: "item",
+                label: "Toggle Mute",
+                action: () => adjust(i, j, { mute: !s.mute }),
+              },
+              {
+                kind: "item",
+                label: "Remove Send",
+                action: () => void act({ Disconnect: [i, j] }),
+              },
+            ],
+          );
           return (
-            <section className="send" key={s.destination}>
+            <section className="send" key={s.destination} {...sendMenu}>
               <strong className="truncate flex-1" title={target}>
                 {target}
               </strong>

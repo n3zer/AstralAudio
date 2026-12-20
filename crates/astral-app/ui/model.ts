@@ -12,12 +12,26 @@ export interface Level {
   mute: boolean;
 }
 export type SignalMode = "Stereo" | "Left" | "Right" | "Mono";
+export interface InputDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  sample_rate: number | null;
+  channels: number | null;
+}
+export type OutputDeviceInfo = InputDeviceInfo;
 export interface Channel extends Level {
   id: number;
   role: "Input" | "Group" | "Output";
   name: string;
+  solo: boolean;
+  pan: number;
   signal_mode: SignalMode;
   pinned_right: boolean;
+  input_device: string | null;
+  input_missing: boolean;
+  output_device: string | null;
+  output_missing: boolean;
   device: Device;
   slots: {
     name: string;
@@ -29,13 +43,23 @@ export interface Channel extends Level {
   }[];
   sends: (Level & { destination: number; tap: "Pre" | "Post" })[];
 }
+export interface LatencyInfo {
+  sample_rate: number;
+  buffer_size: number;
+  buffer_latency_ms: number;
+  pdc_latency_samples: number;
+  pdc_latency_ms: number;
+  total_latency_ms: number;
+}
 export interface Snapshot {
   channels: Channel[];
   plugins: { name: string; format: string; vendor: string }[];
   paths: string[];
   defaults: string[];
   rate: number | null;
+  latency: LatencyInfo | null;
   start_with_windows: boolean;
+  safety_limiter: boolean;
 }
 export type Drag =
   | { Channel: number }
@@ -45,6 +69,7 @@ export type Drag =
 type Action =
   | "Monitor"
   | "AddBus"
+  | "AddOutput"
   | { DeleteBus: number }
   | { Drop: [Drag, number, number] }
   | { Tap: [number, number] }
@@ -54,6 +79,7 @@ type Action =
   | { Pin: [number, boolean] }
   | { Device: [number, Device] }
   | { Scan: string[] }
+  | { SafetyLimiter: boolean }
   | { Save: [string, number | null] }
   | { File: [string, number | null] }
   | { Locate: [number, number, string] };
@@ -108,6 +134,28 @@ export function choose(kind: string) {
 export function getAutostart() {
   return invoke<boolean>("get_autostart");
 }
+export function listInputDevices() {
+  return invoke<InputDeviceInfo[]>("list_input_devices");
+}
+export async function setChannelInput(i: number, deviceId: string | null) {
+  try {
+    await invoke("set_channel_input", { i, deviceId });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
+export function listOutputDevices() {
+  return invoke<OutputDeviceInfo[]>("list_output_devices");
+}
+export async function setChannelOutput(i: number, deviceId: string | null) {
+  try {
+    await invoke("set_channel_output", { i, deviceId });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
 export async function setAutostart(enabled: boolean) {
   await invoke("set_autostart", { enabled });
   await hydrate().catch(fail);
@@ -133,6 +181,8 @@ function control(
   channel: Channel,
   action:
     | { Fader: [number, number | null, number, boolean] }
+    | { Solo: [number, boolean] }
+    | { Pan: [number, number] }
     | { Mix: [number, number, number, boolean] },
 ) {
   const data = state.data!;
@@ -150,6 +200,15 @@ export function adjust(i: number, j: number | null, patch: Partial<Level>) {
       ? { ...c, ...patch }
       : { ...c, sends: c.sends.with(j, { ...c.sends[j], ...patch }) };
   control(i, channel, { Fader: [i, j, level.gain, level.mute] });
+}
+export function setSolo(i: number, solo: boolean) {
+  const c = state.data!.channels[i];
+  control(i, { ...c, solo }, { Solo: [i, solo] });
+}
+export function setPan(i: number, pan: number) {
+  const clamped = Math.max(-1, Math.min(1, pan));
+  const c = state.data!.channels[i];
+  control(i, { ...c, pan: clamped }, { Pan: [i, clamped] });
 }
 export function setMode(i: number, mode: SignalMode) {
   const data = state.data!;
@@ -177,6 +236,10 @@ export async function connect() {
   await listen<string | null>("changed", ({ payload }) => {
     update({ error: payload ?? "" });
     void hydrate().catch(fail);
+  });
+  await listen<LatencyInfo | null>("latency", ({ payload }) => {
+    if (!state.data) return;
+    update({ data: { ...state.data, latency: payload } });
   });
   await listen<[number, [number, number]][]>("peaks", ({ payload }) => {
     for (const [id, pair] of payload) {

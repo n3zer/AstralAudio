@@ -18,14 +18,22 @@ pub(super) struct Plan {
     order: Vec<usize>,
     steps: Vec<Step>,
     pub(super) chains: Vec<Option<Arc<FxChain>>>,
+    pub(super) max_latency: usize,
 }
 
 impl Plan {
     pub(super) fn initial(chains: Vec<Option<Arc<FxChain>>>) -> Self {
+        let max_latency = chains
+            .iter()
+            .flatten()
+            .map(|chain| chain.latency_samples())
+            .max()
+            .unwrap_or(0);
         Self {
             order: (0..chains.len()).collect(),
             steps: (0..chains.len()).map(|_| Step::default()).collect(),
             chains,
+            max_latency,
         }
     }
 
@@ -90,10 +98,12 @@ impl Plan {
             step.post.sort_by_key(|send| send.destination);
             steps.push(step);
         }
+        let max_latency = finish.iter().copied().max().unwrap_or(0);
         Ok(Self {
             order,
             steps,
             chains: vec![None; count],
+            max_latency,
         })
     }
 
@@ -112,7 +122,20 @@ impl Plan {
         }
     }
 
-    pub(super) fn render(&mut self, nodes: &mut [Node], n: usize) -> Result<(), ChainError> {
+    pub(super) fn render(
+        &mut self,
+        nodes: &mut [Node],
+        n: usize,
+        layout: Layout,
+        safety_limiter: bool,
+    ) -> Result<(), ChainError> {
+        let output_start = layout.inputs + layout.groups;
+        let any_solo = nodes[..output_start]
+            .iter()
+            .any(|node| node.solo.load(Relaxed));
+        for node in &mut nodes[layout.inputs..output_start] {
+            node.solo_pass = false;
+        }
         // Local capture must be delayed before any upstream sends accumulate.
         for (node, step) in nodes.iter_mut().zip(&mut self.steps) {
             if !step.input_delay.is_empty() {
@@ -123,6 +146,9 @@ impl Plan {
             }
         }
         for &src in &self.order {
+            let is_output = src >= output_start;
+            let audible =
+                !any_solo || is_output || nodes[src].solo.load(Relaxed) || nodes[src].solo_pass;
             let node = &mut nodes[src];
             node.apply_mode(n);
             let fx = self.chains[src]
@@ -131,9 +157,9 @@ impl Plan {
                 .ok_or(ChainError::Shared)?;
             fx.process(&mut node.left[..n], &mut node.right[..n])?;
             let step = &mut self.steps[src];
-            mix(nodes, src, &mut step.pre, n);
-            nodes[src].apply_fader(n);
-            mix(nodes, src, &mut step.post, n);
+            mix(nodes, src, &mut step.pre, n, audible);
+            nodes[src].apply_fader(n, audible, is_output && safety_limiter);
+            mix(nodes, src, &mut step.post, n, audible);
         }
         Ok(())
     }
@@ -154,14 +180,17 @@ fn inherit_sends(old: &mut [SendOp], next: &mut [SendOp]) {
     }
 }
 
-fn mix(nodes: &mut [Node], src: usize, sends: &mut [SendOp], n: usize) {
+fn mix(nodes: &mut [Node], src: usize, sends: &mut [SendOp], n: usize, audible: bool) {
     for send in sends {
         // Acyclicity guarantees distinct source and destination.
         let [source, dest] = match nodes.get_disjoint_mut([src, send.destination]) {
             Ok(pair) => pair,
             Err(_) => continue,
         };
-        let gain = send.gain.level();
+        if audible {
+            dest.solo_pass = true;
+        }
+        let gain = if audible { send.gain.level() } else { 0. };
         for i in 0..n {
             let frame = send.delay.tick([source.left[i], source.right[i]]);
             if gain != 0. {

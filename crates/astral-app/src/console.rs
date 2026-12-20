@@ -1,8 +1,12 @@
 use crate::chain::{Editor, instantiate};
 use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
-use astral_io::live::{LiveError, LiveStream};
+use astral_io::live::{InputSource, LiveError, LiveStream, OutputSource};
 use astral_plugin_host::{PluginInfo, preset::*};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const BLOCK: u32 = 256;
@@ -18,8 +22,12 @@ pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
             Role::Output => "Default output",
         }
         .into(),
+        input_device: None,
+        output_device: None,
         gain: 1.,
         mute: false,
+        solo: false,
+        pan: 0.,
         signal_mode: SignalMode::Stereo,
         pinned_right: role == Role::Output,
         sends: vec![],
@@ -119,14 +127,98 @@ fn send_handles(session: &SessionPreset, routes: &[Route]) -> HashMap<(u32, u32)
         .zip(routes.iter().map(|r| Arc::clone(&r.send)))
         .collect()
 }
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct LatencyInfo {
+    pub sample_rate: u32,
+    pub buffer_size: u32,
+    pub buffer_latency_ms: f32,
+    pub pdc_latency_samples: u32,
+    pub pdc_latency_ms: f32,
+    pub total_latency_ms: f32,
+}
+
+pub fn compute_latency(
+    sample_rate: u32,
+    buffer_size: u32,
+    pdc_latency_samples: u32,
+) -> LatencyInfo {
+    if sample_rate == 0 {
+        return LatencyInfo {
+            sample_rate: 0,
+            buffer_size,
+            buffer_latency_ms: 0.0,
+            pdc_latency_samples,
+            pdc_latency_ms: 0.0,
+            total_latency_ms: 0.0,
+        };
+    }
+    let sr = sample_rate as f32;
+    let buffer_latency_ms = (buffer_size as f32 / sr) * 1000.0;
+    let pdc_latency_ms = (pdc_latency_samples as f32 / sr) * 1000.0;
+    LatencyInfo {
+        sample_rate,
+        buffer_size,
+        buffer_latency_ms,
+        pdc_latency_samples,
+        pdc_latency_ms,
+        total_latency_ms: buffer_latency_ms + pdc_latency_ms,
+    }
+}
+
+pub fn channel_input_source(role: Role, binding: Option<&str>) -> InputSource {
+    match (role, binding) {
+        (_, Some("")) => InputSource::None,
+        (_, Some("__default__")) => InputSource::Default,
+        (_, Some(name)) => InputSource::Device(name.to_owned()),
+        (Role::Input, None) => InputSource::Default,
+        (Role::Group | Role::Output, None) => InputSource::None,
+    }
+}
+
+/// Output buses follow the system default unless explicitly bound or silenced.
+pub fn channel_output_source(role: Role, binding: Option<&str>) -> OutputSource {
+    match (role, binding) {
+        (Role::Input | Role::Group, _) | (_, Some("")) => OutputSource::None,
+        (_, None | Some("__default__")) => OutputSource::Default,
+        (_, Some(name)) => OutputSource::Device(name.to_owned()),
+    }
+}
+
+/// Human-readable device label persisted with each Output strip.
+pub fn output_label(source: &OutputSource) -> String {
+    match source {
+        OutputSource::Default => "Default output".into(),
+        OutputSource::None => "None".into(),
+        OutputSource::Device(name) => name.clone(),
+    }
+}
+
 pub struct Audio {
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
     pub missing: HashMap<(u32, usize), String>,
+    pub missing_inputs: HashSet<u32>,
+    pub missing_outputs: HashSet<u32>,
+    pub safety_limiter: bool,
     slots: HashMap<(u32, usize), (Arc<SlotControls>, Editor)>,
     editing: Option<((u32, usize), Arc<SlotControls>, Editor)>,
     pub sends: HashMap<(u32, u32), Arc<Fader>>,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            devices: HashMap::new(),
+            live: None,
+            missing: HashMap::new(),
+            missing_inputs: HashSet::new(),
+            missing_outputs: HashSet::new(),
+            safety_limiter: true,
+            slots: HashMap::new(),
+            editing: None,
+            sends: HashMap::new(),
+        }
+    }
 }
 
 impl Audio {
@@ -165,36 +257,102 @@ impl Audio {
     pub fn start(&mut self, session: &mut SessionPreset) -> Result {
         let routes = routes(session)?;
         self.sends = send_handles(session, &routes);
-        self.live = Some(LiveStream::start_with_graph(BLOCK, |rate, n| {
-            self.slots.clear();
-            let mut chains = |role| {
-                let mut channels: Vec<_> = session
-                    .channels
-                    .iter_mut()
-                    .filter(|c| c.role == role)
-                    .collect();
-                channels.sort_by_key(|c| c.id);
-                channels
-                    .into_iter()
-                    .map(|c| self.chain(c, rate, n))
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            };
-            let (mut ctrl, graph) = MixerGraph::with_groups(
-                chains(Role::Input)?,
-                chains(Role::Group)?,
-                chains(Role::Output)?,
-                DEFAULT_MAX_PDC,
-            )?;
-            for c in &session.channels {
-                let control = lookup(&ctrl, node(session, c));
-                control.fader.set_gain(c.gain);
-                control.fader.set_mute(c.mute);
-                control.set_mode(channel_mode(c.signal_mode));
-            }
-            ctrl.route(routes.clone())?;
-            Ok((ctrl, graph))
-        })?);
+        let collect_role = |role: Role| {
+            let mut list: Vec<_> = session
+                .channels
+                .iter()
+                .filter(|c| c.role == role)
+                .map(|c| (c.id, c.input_device.clone()))
+                .collect();
+            list.sort_by_key(|(id, _)| *id);
+            let ids: Vec<u32> = list.iter().map(|(id, _)| *id).collect();
+            let sources: Vec<InputSource> = list
+                .iter()
+                .map(|(_, binding)| channel_input_source(role, binding.as_deref()))
+                .collect();
+            (ids, sources)
+        };
+        let (input_ids, input_sources) = collect_role(Role::Input);
+        let (group_ids, group_sources) = collect_role(Role::Group);
+        let mut outputs: Vec<_> = session
+            .channels
+            .iter()
+            .filter(|c| c.role == Role::Output)
+            .collect();
+        outputs.sort_by_key(|c| c.id);
+        let output_ids: Vec<u32> = outputs.iter().map(|c| c.id).collect();
+        let output_sources: Vec<OutputSource> = outputs
+            .iter()
+            .map(|c| channel_output_source(c.role, c.output_device.as_deref()))
+            .collect();
+        let stream = LiveStream::start_with_outputs(
+            BLOCK,
+            input_sources,
+            group_sources,
+            output_sources,
+            |rate, n| {
+                self.slots.clear();
+                let mut chains = |role| {
+                    let mut channels: Vec<_> = session
+                        .channels
+                        .iter_mut()
+                        .filter(|c| c.role == role)
+                        .collect();
+                    channels.sort_by_key(|c| c.id);
+                    channels
+                        .into_iter()
+                        .map(|c| self.chain(c, rate, n))
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                };
+                let (mut ctrl, graph) = MixerGraph::with_groups(
+                    chains(Role::Input)?,
+                    chains(Role::Group)?,
+                    chains(Role::Output)?,
+                    DEFAULT_MAX_PDC,
+                )?;
+                for c in &session.channels {
+                    let control = lookup(&ctrl, node(session, c));
+                    control.fader.set_gain(c.gain);
+                    control.fader.set_mute(c.mute);
+                    control.set_solo(c.solo);
+                    control.set_pan(c.pan);
+                    control.set_mode(channel_mode(c.signal_mode));
+                }
+                ctrl.set_safety_limiter(self.safety_limiter);
+                ctrl.route(routes.clone())?;
+                Ok((ctrl, graph))
+            },
+        )?;
+        self.missing_inputs = stream
+            .missing_inputs
+            .iter()
+            .filter_map(|&idx| input_ids.get(idx).copied())
+            .chain(
+                stream
+                    .missing_groups
+                    .iter()
+                    .filter_map(|&idx| group_ids.get(idx).copied()),
+            )
+            .collect();
+        self.missing_outputs = stream
+            .missing_outputs
+            .iter()
+            .filter_map(|&idx| output_ids.get(idx).copied())
+            .collect();
+        self.live = Some(stream);
         Ok(())
+    }
+    /// Mark output buses (by role-ordered index) whose device failed while running.
+    pub fn mark_failed_outputs(&mut self, session: &SessionPreset, failed: &[usize]) {
+        let mut ids: Vec<u32> = session
+            .channels
+            .iter()
+            .filter(|c| c.role == Role::Output)
+            .map(|c| c.id)
+            .collect();
+        ids.sort_unstable();
+        self.missing_outputs
+            .extend(failed.iter().filter_map(|&idx| ids.get(idx).copied()));
     }
     pub fn begin_edit(
         &mut self,
@@ -235,6 +393,8 @@ impl Audio {
             let ctrl = self.control(session, c).ok_or("Offline")?;
             ctrl.fader.set_gain(c.gain);
             ctrl.fader.set_mute(c.mute);
+            ctrl.set_solo(c.solo);
+            ctrl.set_pan(c.pan);
             ctrl.set_mode(channel_mode(c.signal_mode));
             let publisher = ctrl.fx.publisher();
             publisher.publish(Arc::new(self.chain(

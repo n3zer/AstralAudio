@@ -23,6 +23,7 @@ import {
   useMixer,
 } from "./model";
 import { Drags, Handle } from "./drag";
+import { ContextMenu } from "./menu";
 import { Strip } from "./strip";
 import "./style.css";
 
@@ -85,6 +86,18 @@ function Settings({ close }: { close: () => void }) {
         <span>
           Launch on Windows startup
           <small>Starts minimized in the system tray</small>
+        </span>
+      </label>
+      <h3>Audio</h3>
+      <label className="setting-toggle">
+        <input
+          type="checkbox"
+          checked={data.safety_limiter}
+          onChange={(e) => void act({ SafetyLimiter: e.target.checked })}
+        />
+        <span>
+          Safety Limiter (−0.3 dB)
+          <small>Smoothly caps output peaks and zeros NaN/Inf</small>
         </span>
       </label>
       <h3>System folders</h3>
@@ -172,6 +185,45 @@ const Browser = memo(function Browser({
     </aside>
   );
 });
+function LatencyReadout({
+  latency,
+}: {
+  latency: Snapshot["latency"];
+}) {
+  if (!latency || latency.sample_rate <= 0) {
+    return (
+      <span className="latency" title="Monitoring offline">
+        —
+      </span>
+    );
+  }
+  const hasPdc = latency.pdc_latency_samples > 0;
+  const label = hasPdc
+    ? latency.total_latency_ms.toFixed(1) +
+      " ms · PDC " +
+      latency.pdc_latency_ms.toFixed(1) +
+      " ms"
+    : latency.total_latency_ms.toFixed(1) + " ms";
+  const tooltip = [
+    latency.sample_rate + " Hz / " + latency.buffer_size + " frames",
+    "Buffer: " +
+      latency.buffer_latency_ms.toFixed(2) +
+      " ms (" +
+      latency.buffer_size +
+      " samples)",
+    "PDC: " +
+      latency.pdc_latency_ms.toFixed(2) +
+      " ms (" +
+      latency.pdc_latency_samples +
+      " samples)",
+    "Total: " + latency.total_latency_ms.toFixed(2) + " ms",
+  ].join("\n");
+  return (
+    <span className="latency" title={tooltip}>
+      {label}
+    </span>
+  );
+}
 function App() {
   const { data, error, message } = useMixer();
   const [prefs, settings] = useState(false);
@@ -205,6 +257,13 @@ function App() {
         <button onClick={() => act("AddBus")}>
           <Plus />
           Add Bus
+        </button>
+        <button
+          title="Add an Output bus (e.g. Headphones, Monitors, Stream)"
+          onClick={() => act("AddOutput")}
+        >
+          <Plus />
+          Add Output
         </button>
         <button
           className="ml-auto"
@@ -283,16 +342,18 @@ function App() {
           {data.rate ? "Monitoring · " + data.rate + " Hz" : "Monitor off"}
         </span>
         <span
-          className={error && notice ? "truncate warn" : "truncate"}
+          className={error && notice ? "truncate warn flex-1" : "truncate flex-1"}
           role={error && notice ? "alert" : "status"}
           title={error || notice}
         >
           {notice ||
-            "Drag a grip to move · Double-click or Alt+Right-Click a fader to reset"}
+            "Drag a grip to move · Double-click or Alt+Left-Click a fader to reset"}
         </span>
-        <span className="ml-auto">{data.channels.length} channels</span>
+        <LatencyReadout latency={data.latency} />
+        <span>{data.channels.length} channels</span>
       </footer>
       {prefs && <Settings close={() => settings(false)} />}
+      <ContextMenu />
     </Drags>
   );
 }

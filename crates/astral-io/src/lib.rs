@@ -79,4 +79,87 @@ pub fn default_device(direction: Direction) -> Option<HardwareDevice> {
 pub fn devices() -> Result<impl Iterator<Item = HardwareDevice>, DeviceError> {
     Ok(cpal::default_host().devices()?.map(HardwareDevice))
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+}
+
+pub type InputDeviceInfo = DeviceInfo;
+pub type OutputDeviceInfo = DeviceInfo;
+
+/// Usable f32 devices for one direction, system default first, then by name.
+fn list_devices(direction: Direction) -> Result<Vec<DeviceInfo>, DeviceError> {
+    let host = cpal::default_host();
+    let (default_name, devices) = match direction {
+        Direction::Input => (
+            host.default_input_device().and_then(|d| d.name().ok()),
+            host.input_devices()?,
+        ),
+        Direction::Output => (
+            host.default_output_device().and_then(|d| d.name().ok()),
+            host.output_devices()?,
+        ),
+    };
+    let mut list = Vec::new();
+    for device in devices {
+        let Ok(name) = device.name() else {
+            continue;
+        };
+        let config = match direction {
+            Direction::Input => device
+                .supported_input_configs()
+                .ok()
+                .and_then(live::best_config),
+            Direction::Output => device
+                .supported_output_configs()
+                .ok()
+                .and_then(live::best_config),
+        };
+        let Some(config) = config else {
+            continue;
+        };
+        let is_default = default_name.as_deref() == Some(name.as_str());
+        list.push(DeviceInfo {
+            id: name.clone(),
+            name,
+            is_default,
+            sample_rate: Some(config.sample_rate.0),
+            channels: Some(config.channels),
+        });
+    }
+    list.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(list)
+}
+
+pub fn input_devices() -> Result<Vec<InputDeviceInfo>, DeviceError> {
+    list_devices(Direction::Input)
+}
+
+pub fn output_devices() -> Result<Vec<OutputDeviceInfo>, DeviceError> {
+    list_devices(Direction::Output)
+}
+
+pub(crate) fn find_input_device(name: &str) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    host.input_devices()
+        .ok()?
+        .find(|d| d.name().ok().as_deref() == Some(name))
+}
+
+pub(crate) fn find_output_device(name: &str) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    host.output_devices()
+        .ok()?
+        .find(|d| d.name().ok().as_deref() == Some(name))
+}
+
 pub mod live;

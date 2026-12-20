@@ -103,8 +103,17 @@ pub struct ChannelPreset {
     pub name: String,
     pub role: Role,
     pub device_label: String,
+    #[serde(default)]
+    pub input_device: Option<String>,
+    /// Output buses only: `None` follows the system default, `Some("")` is silent.
+    #[serde(default)]
+    pub output_device: Option<String>,
     pub gain: f32,
     pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub pan: f32,
     #[serde(default)]
     pub signal_mode: SignalMode,
     pub pinned_right: bool,
@@ -118,8 +127,16 @@ struct RawChannelPreset {
     name: String,
     role: Role,
     device_label: String,
+    #[serde(default)]
+    input_device: Option<String>,
+    #[serde(default)]
+    output_device: Option<String>,
     gain: f32,
     mute: bool,
+    #[serde(default)]
+    solo: bool,
+    #[serde(default)]
+    pan: f32,
     #[serde(default)]
     signal_mode: SignalMode,
     #[serde(default)]
@@ -136,8 +153,16 @@ impl From<RawChannelPreset> for ChannelPreset {
             pinned_right: raw.pinned_right.unwrap_or(raw.role == Role::Output),
             role: raw.role,
             device_label: raw.device_label,
+            input_device: raw.input_device,
+            output_device: raw.output_device,
             gain: raw.gain,
             mute: raw.mute,
+            solo: raw.solo,
+            pan: if raw.pan.is_finite() {
+                raw.pan.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
             signal_mode: raw.signal_mode,
             sends: raw.sends,
             chain: raw.chain,
@@ -338,8 +363,16 @@ mod tests {
                     name: format!("Ch {i}"),
                     role,
                     device_label: "Default".into(),
+                    input_device: (role == Role::Input).then(|| "USB Mic".into()),
+                    output_device: (role == Role::Output).then(|| "Headphones".into()),
                     gain: 0.5,
                     mute: i == 2,
+                    solo: i == 1,
+                    pan: match i {
+                        0 => -0.5,
+                        1 => 0.0,
+                        _ => 0.75,
+                    },
                     signal_mode: match i {
                         0 => SignalMode::Stereo,
                         1 => SignalMode::Left,
@@ -362,12 +395,22 @@ mod tests {
         };
         session.save(&path)?;
         assert_eq!(SessionPreset::load(&path)?, session);
-        // Legacy preset without `pinned_right` pins Output/Master by default.
+        assert_eq!(
+            SessionPreset::load(&path)?.channels[0]
+                .output_device
+                .as_deref(),
+            Some("Headphones")
+        );
+        // Legacy preset without `pinned_right` or `input_device` defaults cleanly.
         let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         if let Some(channels) = legacy["channels"].as_array_mut() {
             for ch in channels {
                 if let Some(obj) = ch.as_object_mut() {
                     obj.remove("pinned_right");
+                    obj.remove("input_device");
+                    obj.remove("output_device");
+                    obj.remove("solo");
+                    obj.remove("pan");
                 }
             }
         }
@@ -376,6 +419,10 @@ mod tests {
         assert!(restored.channels[0].pinned_right);
         assert!(!restored.channels[1].pinned_right);
         assert!(!restored.channels[2].pinned_right);
+        assert!(restored.channels.iter().all(|c| c.input_device.is_none()));
+        assert!(restored.channels.iter().all(|c| c.output_device.is_none()));
+        assert!(restored.channels.iter().all(|c| !c.solo));
+        assert!(restored.channels.iter().all(|c| c.pan == 0.0));
         fs::remove_file(path)?;
         Ok(())
     }

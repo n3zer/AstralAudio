@@ -66,12 +66,28 @@ pub fn scan_plugins(custom: Option<&Path>) -> Vec<PluginInfo> {
     settings.scan()
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 pub struct Settings {
     // Store only additions so relocating the config doesn't freeze system paths.
     pub plugin_search_paths: Vec<PathBuf>,
     #[serde(default)]
     pub start_with_windows: bool,
+    #[serde(default = "default_true")]
+    pub safety_limiter: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            plugin_search_paths: Vec::new(),
+            start_with_windows: false,
+            safety_limiter: true,
+        }
+    }
 }
 
 impl Settings {
@@ -188,9 +204,14 @@ mod tests {
         let settings = Settings {
             plugin_search_paths: vec!["custom/fx".into()],
             start_with_windows: true,
+            safety_limiter: false,
         };
         settings.save(&path)?;
         assert_eq!(Settings::load(&path)?, settings);
+        // Legacy settings without `safety_limiter` default to enabled (true).
+        let legacy: serde_json::Value = serde_json::json!({ "plugin_search_paths": [] });
+        fs::write(&path, serde_json::to_vec_pretty(&legacy)?)?;
+        assert!(Settings::load(&path)?.safety_limiter);
         fs::remove_file(path)?;
         let plugin = PluginInfo {
             format: PluginFormat::Clap,

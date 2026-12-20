@@ -4,7 +4,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn graph() -> Result<(MixerControl, MixerGraph), ChainError> {
     let empty = || FxChain::new(vec![], 48000, 4);
-    MixerGraph::new(vec![empty()?, empty()?], vec![empty()?, empty()?])
+    let (ui, graph) = MixerGraph::new(vec![empty()?, empty()?], vec![empty()?, empty()?])?;
+    ui.set_safety_limiter(false);
+    Ok((ui, graph))
 }
 
 fn render(graph: &mut MixerGraph) -> Result<(), ChainError> {
@@ -178,6 +180,7 @@ fn parallel(limit: usize) -> Result<(MixerControl, MixerGraph), Box<dyn std::err
         vec![chain(&[])?],
         limit,
     )?;
+    ui.set_safety_limiter(false);
     ui.route(vec![
         Route::between(ChannelId(0), Group(0), PostFader),
         Route::between(ChannelId(0), Group(1), PostFader),
@@ -239,6 +242,7 @@ fn channel_merge_aligns_capture_with_cumulative_upstream_latency() -> TestResult
         vec![chain(&[])?],
         128,
     )?;
+    ui.set_safety_limiter(false);
     ui.route(vec![
         Route::new(0, 0),
         Route::between(Group(0), ChannelId(0), PostFader),
@@ -299,6 +303,7 @@ fn channel_modes_apply_before_inserts() -> TestResult {
     )?;
     let bus = FxChain::new(vec![], 48000, 4)?;
     let (mut ui, mut graph) = MixerGraph::new(vec![strip], vec![bus])?;
+    ui.set_safety_limiter(false);
     ui.route(vec![Route::new(0, 0)])?;
 
     let cases = [
@@ -331,5 +336,160 @@ fn channel_modes_apply_before_inserts() -> TestResult {
             "insert input mismatch for {mode:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn group_input_sums_with_sends_before_mode_and_fx() -> TestResult {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let input = FxChain::new(vec![], 48000, 4)?;
+    let group = FxChain::new(
+        vec![FxSlot::new(Capture {
+            seen: Arc::clone(&seen),
+        })],
+        48000,
+        4,
+    )?;
+    let bus = FxChain::new(vec![], 48000, 4)?;
+    let (mut ui, mut graph) = MixerGraph::with_groups(vec![input], vec![group], vec![bus], 128)?;
+    ui.groups[0].set_mode(ChannelMode::Mono);
+    ui.route(vec![
+        Route::between(ChannelId(0), Group(0), PostFader),
+        Route::between(Group(0), Output(0), PostFader),
+    ])?;
+
+    // Hybrid block: Input sends (0.2, 0.8), Group hardware input is (0.4, 0.0).
+    // Combined before Mono mode: (0.6, 0.8) -> Mono sum: (0.7, 0.7).
+    let (il, ir) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    il[..2].copy_from_slice(&[0.2, 0.2]);
+    ir[..2].copy_from_slice(&[0.8, 0.8]);
+    let (gl, gr) = graph.group_input(0).ok_or(ChainError::InvalidConfig)?;
+    gl[..2].copy_from_slice(&[0.4, 0.4]);
+    gr[..2].copy_from_slice(&[0.0, 0.0]);
+    graph.process(2)?;
+    let observed = seen.lock().map_err(|_| "capture mutex poisoned")?.clone();
+    assert_eq!(observed.len(), 2);
+    for (l, r) in observed {
+        assert!((l - 0.7).abs() < 1e-5 && (r - 0.7).abs() < 1e-5);
+    }
+
+    // Next block without group_input reverts to pure send-summing: (0.2, 0.8) -> (0.5, 0.5).
+    graph.process(2)?;
+    let (ol, or) = graph.output(0).ok_or(ChainError::InvalidConfig)?;
+    for (&l, &r) in ol.iter().zip(or) {
+        assert!((l - 0.5).abs() < 1e-5 && (r - 0.5).abs() < 1e-5);
+    }
+    Ok(())
+}
+
+#[test]
+fn solo_isolates_channels_and_keeps_output_audible() -> TestResult {
+    let empty = || FxChain::new(vec![], 48000, 4);
+    let (mut ui, mut graph) = MixerGraph::with_groups(
+        vec![empty()?, empty()?],
+        vec![empty()?],
+        vec![empty()?],
+        128,
+    )?;
+    ui.set_safety_limiter(false);
+    // Input 0 -> Group 0 -> Output 0; Input 1 -> Output 0.
+    ui.route(vec![
+        Route::between(ChannelId(0), Group(0), PostFader),
+        Route::between(Group(0), Output(0), PostFader),
+        Route::new(1, 0),
+    ])?;
+
+    let feed = |g: &mut MixerGraph| -> Result<(), ChainError> {
+        let (l0, r0) = g.input(0).ok_or(ChainError::InvalidConfig)?;
+        l0[..2].copy_from_slice(&[0.2, 0.2]);
+        r0[..2].copy_from_slice(&[0.2, 0.2]);
+        let (l1, r1) = g.input(1).ok_or(ChainError::InvalidConfig)?;
+        l1[..2].copy_from_slice(&[0.3, 0.3]);
+        r1[..2].copy_from_slice(&[0.3, 0.3]);
+        g.process(2)
+    };
+
+    // Normal mix: 0.2 + 0.3 = 0.5.
+    feed(&mut graph)?;
+    assert_eq!(graph.output(0), Some((&[0.5, 0.5][..], &[0.5, 0.5][..])));
+
+    // Solo Input 0: passes through unsoloed Group 0, mutes Input 1, keeps Output 0 audible.
+    ui.strips[0].set_solo(true);
+    feed(&mut graph)?;
+    assert_eq!(graph.output(0), Some((&[0.2, 0.2][..], &[0.2, 0.2][..])));
+
+    // Multiple simultaneous solos: both Input 0 and Input 1 audible -> 0.5.
+    ui.strips[1].set_solo(true);
+    feed(&mut graph)?;
+    assert_eq!(graph.output(0), Some((&[0.5, 0.5][..], &[0.5, 0.5][..])));
+
+    // Unsolo Input 0: only Input 1 audible -> 0.3.
+    ui.strips[0].set_solo(false);
+    feed(&mut graph)?;
+    assert_eq!(graph.output(0), Some((&[0.3, 0.3][..], &[0.3, 0.3][..])));
+
+    // Unsolo all: restores normal mix -> 0.5.
+    ui.strips[1].set_solo(false);
+    feed(&mut graph)?;
+    assert_eq!(graph.output(0), Some((&[0.5, 0.5][..], &[0.5, 0.5][..])));
+    Ok(())
+}
+
+#[test]
+fn pan_hard_left_center_and_hard_right() -> TestResult {
+    let (mut ui, mut graph) = graph()?;
+    ui.route(vec![Route::new(0, 0)])?;
+    let cases = [
+        (-1.0, [0.5, 0.5], [0.0, 0.0]),
+        (0.0, [0.5, 0.5], [0.5, 0.5]),
+        (1.0, [0.0, 0.0], [0.5, 0.5]),
+    ];
+    for (pan, expected_l, expected_r) in cases {
+        ui.strips[0].set_pan(pan);
+        assert_eq!(ui.strips[0].pan(), pan);
+        let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+        l[..2].copy_from_slice(&[0.5, 0.5]);
+        r[..2].copy_from_slice(&[0.5, 0.5]);
+        let (l1, r1) = graph.input(1).ok_or(ChainError::InvalidConfig)?;
+        l1[..2].fill(0.);
+        r1[..2].fill(0.);
+        graph.process(2)?;
+        assert_eq!(graph.output(0), Some((&expected_l[..], &expected_r[..])));
+    }
+    Ok(())
+}
+
+#[test]
+fn safety_limiter_caps_peaks_and_sanitizes_non_finite() -> TestResult {
+    let empty = || FxChain::new(vec![], 48000, 4);
+    let (mut ui, mut graph) = MixerGraph::new(vec![empty()?], vec![empty()?])?;
+    assert!(ui.safety_limiter());
+    ui.route(vec![Route::new(0, 0)])?;
+
+    // +12 dBFS (~3.981), -12 dBFS, NaN, +Inf, -Inf.
+    let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    l.copy_from_slice(&[3.981, -3.981, f32::NAN, f32::INFINITY]);
+    r.copy_from_slice(&[f32::NEG_INFINITY, 0.5, -0.5, 10.0]);
+    graph.process(4)?;
+    let (ol, or) = graph.output(0).ok_or(ChainError::InvalidConfig)?;
+    assert!(ol[0] > 0.0 && ol[0] <= SAFETY_CEILING);
+    assert!(ol[1] < 0.0 && ol[1] >= -SAFETY_CEILING);
+    assert_eq!(ol[2], 0.0);
+    assert_eq!(ol[3], 0.0);
+    assert_eq!(or[0], 0.0);
+    assert_eq!(or[1], 0.5);
+    assert_eq!(or[2], -0.5);
+    assert!(or[3] > 0.0 && or[3] <= SAFETY_CEILING);
+
+    // Disabled limiter passes finite audio unmodified.
+    ui.set_safety_limiter(false);
+    let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    l.copy_from_slice(&[2.5, -2.5, 0.5, 0.0]);
+    r.copy_from_slice(&[0.5, -0.5, 3.0, -3.0]);
+    graph.process(4)?;
+    assert_eq!(
+        graph.output(0),
+        Some((&[2.5, -2.5, 0.5, 0.0][..], &[0.5, -0.5, 3.0, -3.0][..]))
+    );
     Ok(())
 }

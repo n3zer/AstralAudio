@@ -67,10 +67,43 @@ impl ChannelMode {
     }
 }
 
+/// Peak ceiling for the output safety limiter (-0.3 dBFS).
+pub const SAFETY_CEILING: f32 = 0.966_050_8;
+const SAFETY_KNEE: f32 = SAFETY_CEILING * 0.85;
+const SAFETY_HEADROOM: f32 = SAFETY_CEILING - SAFETY_KNEE;
+
+/// Zero non-finite values and smoothly limit peaks to at or below -0.3 dBFS.
+#[inline]
+pub fn safety_limit(sample: f32) -> f32 {
+    if !sample.is_finite() {
+        return 0.0;
+    }
+    let abs = sample.abs();
+    if abs <= SAFETY_KNEE {
+        return sample;
+    }
+    let limited = SAFETY_KNEE + SAFETY_HEADROOM * ((abs - SAFETY_KNEE) / SAFETY_HEADROOM).tanh();
+    limited.copysign(sample)
+}
+
+#[inline]
+fn pan_gains(pan: f32) -> (f32, f32) {
+    let p = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let left = if p > 0.0 { (1.0 - p).sqrt() } else { 1.0 };
+    let right = if p < 0.0 { (1.0 + p).sqrt() } else { 1.0 };
+    (left, right)
+}
+
 pub struct NodeControl {
     pub fx: MixerFxControl,
     pub fader: Arc<Fader>,
     mode: Arc<AtomicU8>,
+    solo: Arc<AtomicBool>,
+    pan: Arc<AtomicU32>,
     meter: Arc<Meter>,
 }
 
@@ -83,13 +116,31 @@ impl NodeControl {
         )
     }
 
-    // Signal mode is an independent scalar control, not a publication barrier.
+    // Signal mode, solo, and pan are independent scalar controls, not publication barriers.
     pub fn set_mode(&self, mode: ChannelMode) {
         self.mode.store(mode as u8, Relaxed);
     }
 
     pub fn mode(&self) -> ChannelMode {
         ChannelMode::from_u8(self.mode.load(Relaxed))
+    }
+
+    pub fn set_solo(&self, solo: bool) {
+        self.solo.store(solo, Relaxed);
+    }
+
+    pub fn is_solo(&self) -> bool {
+        self.solo.load(Relaxed)
+    }
+
+    pub fn set_pan(&self, pan: f32) {
+        if pan.is_finite() {
+            self.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Relaxed);
+        }
+    }
+
+    pub fn pan(&self) -> f32 {
+        f32::from_bits(self.pan.load(Relaxed)).clamp(-1.0, 1.0)
     }
 }
 
@@ -126,7 +177,11 @@ pub struct ChannelStrip {
     right: Vec<f32>,
     fader: Arc<Fader>,
     mode: Arc<AtomicU8>,
+    solo: Arc<AtomicBool>,
+    pan: Arc<AtomicU32>,
     meter: Arc<Meter>,
+    seeded: bool,
+    solo_pass: bool,
 }
 
 impl ChannelStrip {
@@ -145,16 +200,26 @@ impl ChannelStrip {
         }
     }
 
-    fn apply_fader(&mut self, n: usize) {
-        let gain = self.fader.level();
-        for (samples, meter) in [
-            (&mut self.left, &self.meter.peak_l),
-            (&mut self.right, &self.meter.peak_r),
+    fn apply_fader(&mut self, n: usize, audible: bool, limit_output: bool) {
+        let gain = if audible { self.fader.level() } else { 0. };
+        let (pan_l, pan_r) = pan_gains(f32::from_bits(self.pan.load(Relaxed)));
+        for (samples, meter, pan_gain) in [
+            (&mut self.left, &self.meter.peak_l, pan_l),
+            (&mut self.right, &self.meter.peak_r, pan_r),
         ] {
+            let effective = gain * pan_gain;
             let mut peak = 0f32;
             for sample in &mut samples[..n] {
-                *sample = if gain == 0. { 0. } else { *sample * gain };
-                peak = peak.max(sample.abs());
+                let mut out = if effective == 0. {
+                    0.
+                } else {
+                    *sample * effective
+                };
+                if limit_output {
+                    out = safety_limit(out);
+                }
+                *sample = out;
+                peak = peak.max(out.abs());
             }
             meter.store(peak.to_bits(), Relaxed);
         }
@@ -257,6 +322,8 @@ pub struct MixerControl {
     pub strips: Box<[NodeControl]>,
     pub groups: Box<[NodeControl]>,
     pub buses: Box<[NodeControl]>,
+    safety_limiter: Arc<AtomicBool>,
+    pdc_latency: usize,
     ready: Producer<Plan>,
     retired: Consumer<Plan>,
     routes: Vec<Route>,
@@ -264,6 +331,19 @@ pub struct MixerControl {
 }
 
 impl MixerControl {
+    pub fn set_safety_limiter(&self, enabled: bool) {
+        self.safety_limiter.store(enabled, Relaxed);
+    }
+
+    pub fn safety_limiter(&self) -> bool {
+        self.safety_limiter.load(Relaxed)
+    }
+
+    /// Longest cumulative plugin latency path across the active routing plan.
+    pub fn pdc_latency_samples(&self) -> usize {
+        self.pdc_latency
+    }
+
     fn controls(&mut self) -> impl Iterator<Item = &mut NodeControl> {
         self.strips
             .iter_mut()
@@ -275,7 +355,9 @@ impl MixerControl {
     pub fn route(&mut self, routes: Vec<Route>) -> Result<(), RoutingError> {
         let layout = self.layout;
         let plan = Plan::compile(layout, &routes, self.controls().map(|node| node.fx.latency))?;
+        let pdc_latency = plan.max_latency;
         self.ready.push(plan).map_err(|_| RoutingError::Busy)?;
+        self.pdc_latency = pdc_latency;
         self.routes = routes;
         Ok(())
     }
@@ -313,14 +395,17 @@ impl MixerControl {
                 node.fx.latency = chain.latency_samples();
             }
         }
+        let pdc_latency = plan.max_latency;
         // Only this producer can fill the queue after the capacity check.
         let _ = self.ready.push(plan);
+        self.pdc_latency = pdc_latency;
     }
 }
 
 pub struct MixerGraph {
     nodes: Vec<Node>,
     plans: Handoff<Plan>,
+    safety_limiter: Arc<AtomicBool>,
     layout: Layout,
     capacity: usize,
     rendered: usize,
@@ -364,13 +449,19 @@ impl MixerGraph {
                     }
                     let fader = Arc::new(Fader::default());
                     let mode = Arc::new(AtomicU8::new(ChannelMode::Stereo as u8));
+                    let solo = Arc::new(AtomicBool::new(false));
+                    let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
                     let meter = Arc::new(Meter::default());
                     nodes.push(Node {
                         left: vec![0.; capacity],
                         right: vec![0.; capacity],
                         fader: Arc::clone(&fader),
                         mode: Arc::clone(&mode),
+                        solo: Arc::clone(&solo),
+                        pan: Arc::clone(&pan),
                         meter: Arc::clone(&meter),
+                        seeded: false,
+                        solo_pass: false,
                     });
                     let fx = MixerFxControl {
                         publisher: ChainPublisher::new((rate, capacity)),
@@ -383,6 +474,8 @@ impl MixerGraph {
                         fx,
                         fader,
                         mode,
+                        solo,
+                        pan,
                         meter,
                     })
                 })
@@ -391,12 +484,17 @@ impl MixerGraph {
         let strips = prepare(strips)?;
         let groups = prepare(groups)?;
         let buses = prepare(buses)?;
-        let (ready, retired, plans) = Handoff::new(Plan::initial(chains));
+        let safety_limiter = Arc::new(AtomicBool::new(true));
+        let initial_plan = Plan::initial(chains);
+        let pdc_latency = initial_plan.max_latency;
+        let (ready, retired, plans) = Handoff::new(initial_plan);
         Ok((
             MixerControl {
                 strips,
                 groups,
                 buses,
+                safety_limiter: Arc::clone(&safety_limiter),
+                pdc_latency,
                 ready,
                 retired,
                 routes: vec![],
@@ -405,6 +503,7 @@ impl MixerGraph {
             Self {
                 nodes,
                 plans,
+                safety_limiter,
                 layout,
                 capacity,
                 rendered: 0,
@@ -415,6 +514,15 @@ impl MixerGraph {
     /// Fill the first n samples of every input before processing n frames.
     pub fn input(&mut self, strip: usize) -> Option<(&mut [f32], &mut [f32])> {
         let node = self.nodes[..self.layout.inputs].get_mut(strip)?;
+        Some((&mut node.left, &mut node.right))
+    }
+
+    /// Fill the first n samples of a group bus with direct hardware input before
+    /// `process()`. Upstream sends sum onto this buffer before signal mode and FX.
+    pub fn group_input(&mut self, group: usize) -> Option<(&mut [f32], &mut [f32])> {
+        let idx = self.layout.index(BusId::Group(group).into()).ok()?;
+        let node = self.nodes.get_mut(idx)?;
+        node.seeded = true;
         Some((&mut node.left, &mut node.right))
     }
 
@@ -432,10 +540,17 @@ impl MixerGraph {
         }
         self.plans.update_with(Plan::activate);
         for node in &mut self.nodes[self.layout.inputs..] {
-            node.left[..n].fill(0.);
-            node.right[..n].fill(0.);
+            if !std::mem::take(&mut node.seeded) {
+                node.left[..n].fill(0.);
+                node.right[..n].fill(0.);
+            }
         }
-        self.plans.active.render(&mut self.nodes, n)?;
+        self.plans.active.render(
+            &mut self.nodes,
+            n,
+            self.layout,
+            self.safety_limiter.load(Relaxed),
+        )?;
         self.rendered = n;
         Ok(())
     }
