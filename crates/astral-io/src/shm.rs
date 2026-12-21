@@ -121,19 +121,15 @@ impl Ring<'_> {
             .take(frames * CHANNELS)
     }
 
-    fn transfer_size(&self, samples: usize, available: usize) -> usize {
-        let requested = samples / CHANNELS;
-        if requested > available {
-            self.xruns.fetch_add(1, AcqRel);
-        }
-        requested.min(available)
-    }
-
     fn push(&self, input: &[f32]) -> usize {
         let pos = self.write.load(Acquire);
         // Acquire the consumer's release before reusing any slot.
         let used = pos.wrapping_sub(self.read.load(Acquire)) as usize;
-        let count = self.transfer_size(input.len(), CAPACITY.saturating_sub(used));
+        let requested = input.len() / CHANNELS;
+        let count = requested.min(CAPACITY.saturating_sub(used));
+        if count < requested {
+            self.xruns.fetch_add(1, AcqRel);
+        }
         for (slot, sample) in self.slots(pos, count).zip(input) {
             slot.store(sample.to_bits(), Release);
         }
@@ -145,7 +141,8 @@ impl Ring<'_> {
         let pos = self.read.load(Acquire);
         // Acquire the entire published batch. Reject impossible distances.
         let used = self.write.load(Acquire).wrapping_sub(pos) as usize;
-        let count = self.transfer_size(output.len(), if used <= CAPACITY { used } else { 0 });
+        let available = if used <= CAPACITY { used } else { 0 };
+        let count = available.min(output.len() / CHANNELS);
         let mut dst = output.iter_mut();
         for (slot, sample) in self.slots(pos, count).zip(&mut dst) {
             *sample = f32::from_bits(slot.load(Acquire));
@@ -205,7 +202,13 @@ impl AstralShmServer {
     }
 
     pub fn read_capture_frames(&mut self, output: &mut [f32]) -> usize {
-        self.0.shared().capture().pop(output)
+        let capture = self.0.shared().capture();
+        let count = capture.pop(output);
+        // Capture must supply a full device period, including any inserted silence.
+        if count < output.len() / CHANNELS {
+            capture.xruns.fetch_add(1, AcqRel);
+        }
+        count
     }
 }
 
@@ -214,8 +217,19 @@ impl AstralShmClient {
         mapping::open().map(Self)
     }
 
+    /// Polls available render frames and zero-fills the tail. A short poll is not an xrun.
     pub fn read_render_frames(&mut self, output: &mut [f32]) -> usize {
         self.0.shared().render().pop(output)
+    }
+
+    /// The sole producer can write at least this many frames until its next write.
+    pub fn capture_free_frames(&self) -> usize {
+        let ring = self.0.shared().capture();
+        let used = ring
+            .write
+            .load(Acquire)
+            .wrapping_sub(ring.read.load(Acquire));
+        CAPACITY.saturating_sub(used as usize)
     }
 
     pub fn write_capture_frames(&mut self, input: &[f32]) -> usize {
@@ -437,23 +451,31 @@ mod tests {
         let mut output = [1.0; 5];
         assert_eq!(client.read_render_frames(&mut output), 0);
         assert_eq!(output, [0.0; 5]);
+        assert_eq!(client.xrun_count(), 0);
+        assert_eq!(client.capture_free_frames(), CAPACITY);
         assert_eq!(
             client.write_capture_frames(&[0.5; CHANNELS * CAPACITY + 2]),
             CAPACITY
         );
         assert_eq!(client.write_capture_frames(&[1.0; 2]), 0);
+        assert_eq!(client.capture_free_frames(), 0);
+        assert_eq!(client.xrun_count(), 2);
         let mut full = [0.0; CHANNELS * CAPACITY];
         assert_eq!(server.read_capture_frames(&mut full), CAPACITY);
+        assert_eq!(client.capture_free_frames(), CAPACITY);
         assert!(full.iter().all(|&x| x == 0.5));
         assert_eq!(server.write_render_frames(&[0.5, -0.5, 1.0]), 1);
         assert_eq!(client.read_render_frames(&mut output), 1);
         assert_eq!(output, [0.5, -0.5, 0.0, 0.0, 0.0]);
-        assert_eq!(server.xrun_count(), 4);
+        assert_eq!(server.xrun_count(), 2);
+        assert_eq!(server.read_capture_frames(&mut output), 0);
+        assert_eq!(output, [0.0; 5]);
+        assert_eq!(server.xrun_count(), 3);
         assert_eq!(client.heartbeat(), 1);
         let snapshot = probe()?;
         assert_eq!(snapshot.render_write_pos, u32::MAX - 30);
         assert_eq!(snapshot.active_flags, SERVER | CLIENT);
-        assert_eq!(snapshot.xrun_count, 4);
+        assert_eq!(snapshot.xrun_count, 3);
         assert_eq!(server.active_flags(), SERVER | CLIENT);
 
         const TOTAL: usize = CAPACITY * 16;

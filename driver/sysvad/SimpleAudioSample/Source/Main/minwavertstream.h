@@ -110,9 +110,32 @@ protected:
     GUID                        m_SignalProcessingMode;
     BOOLEAN                     m_bEoSReceived;
     BOOLEAN                     m_bLastBufferRendered;
-    // A single interlocked claim serializes packet snapshots, DMA and event list
-    // access. Contenders never wait. The next tick accounts for skipped time.
+    // Serializes DMA updates and event list lifetime, including notification traversal.
     volatile LONG               m_positionBusy;
+
+    // Only metadata is double-buffered. Bit 0 means unread, bit 1 selects the slot.
+    // The remaining generation bits detect reuse if a reader was descheduled.
+    struct CapturePacket
+    {
+        LONGLONG counter, startQpc, firstSignal;
+        ULONG unpublished;
+    } m_capturePackets[2] = {};
+    volatile LONGLONG m_captureGeneration = 0;
+    volatile LONG m_captureReader = 0;
+    void PublishCapturePacket(ULONG packetBytes, LONGLONG previous);
+
+    // The timer owns scheduling statistics. Only the reader updates gap history.
+    REGHANDLE m_captureProvider = 0;
+    struct CaptureStats
+    {
+        LONGLONG lastTimer, maxTimerTicks;
+        LONG busyTimers, busyReads;
+        ULONG multiTimers, skipped, unpublished;
+        LONGLONG lastBusyRead, maxReadTicks;
+        ULONG gapCount;
+        struct Gap { ULONG packet, skipped, unpublished; LONGLONG waitTicks, busyAfterSignal; } gaps[16];
+    } m_captureStats = {};
+    void ReportCaptureStats(const CaptureStats& stats, LONGLONG packets);
 
 public:
 

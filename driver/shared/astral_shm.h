@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ASTRAL_MAPPING_NAME L"Local\\AstralAudio_Shm_v1"
+#define ASTRAL_MAPPING_NAME L"Global\\AstralAudio_Shm_v1"
 #define ASTRAL_MAGIC 0x41535452u
 #define ASTRAL_ABI_VERSION 1u
 #define ASTRAL_SAMPLE_RATE 48000u
@@ -24,8 +24,9 @@
  * insufficient. Start with zeroed pages. Server publishes magic last
  * (release), client acquires magic before validating all immutable fields.
  * Server sets bit 0, one client claims bit 1 by CAS. Clear own bit on close.
- * Heartbeat counts completed server render calls. xrun_count counts short
- * transfers once per call in either direction. Both wrap modulo 2^32.
+ * Heartbeat counts completed server render calls. xrun_count counts write
+ * overflows and capture underruns once per call. Short render polls are
+ * normal. Both counters wrap modulo 2^32.
  * A crashed peer requires closing all views and recreating the section. */
 typedef struct ASTRAL_ALIGNED AstralCounter {
     uint32_t value;

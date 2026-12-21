@@ -1060,8 +1060,6 @@ CMiniportWaveRT::IsFormatSupported
     PKSDATAFORMAT_WAVEFORMATEXTENSIBLE  pPinFormats = NULL;
     ULONG                               cPinFormats = 0;
 
-    UNREFERENCED_PARAMETER(_bCapture);
-
     if (_ulPin >= m_pMiniportPair->WaveDescriptor->PinCount)
     {
         return STATUS_INVALID_PARAMETER;
@@ -1102,7 +1100,9 @@ CMiniportWaveRT::IsFormatSupported
 
         PWAVEFORMATEXTENSIBLE pWaveFormatExt = reinterpret_cast<PWAVEFORMATEXTENSIBLE>(pWaveFormat);
         if (pWaveFormatExt->Samples.wValidBitsPerSample != pFormat->WaveFormatExt.Samples.wValidBitsPerSample) { continue; }
-        if (pWaveFormatExt->dwChannelMask != pFormat->WaveFormatExt.dwChannelMask) { continue; }
+        // Array microphones may expose two unpositioned channels.
+        if (pWaveFormatExt->dwChannelMask != pFormat->WaveFormatExt.dwChannelMask &&
+            !(_bCapture && pWaveFormat->nChannels == 2 && pWaveFormatExt->dwChannelMask == 0)) { continue; }
         if (!IsEqualGUIDAligned(pWaveFormatExt->SubFormat, pFormat->WaveFormatExt.SubFormat)) { continue; }
 
         ntStatus = STATUS_SUCCESS;
@@ -1162,7 +1162,7 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
         return ntStatus;
     }
 
-    cbMinSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
+    cbMinSize = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX);
 
     // Handle KSPROPERTY_TYPE_BASICSUPPORT query
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -1190,6 +1190,10 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
     {
         pKsFormat = (PKSDATAFORMAT)PropertyRequest->Value;
+        if (!pKsFormat || pKsFormat->FormatSize > PropertyRequest->ValueSize)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
         ntStatus = IsFormatSupported(kspPin->PinId, IsSystemCapturePin(kspPin->PinId) || FALSE, pKsFormat);
         if (!NT_SUCCESS(ntStatus))
         {

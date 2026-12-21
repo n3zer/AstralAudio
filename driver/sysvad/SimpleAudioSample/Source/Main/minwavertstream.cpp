@@ -1,5 +1,6 @@
 #include "definitions.h"
 #include <limits.h>
+#include <ntstrsafe.h>
 #include <ks.h>
 #include "endpoints.h"
 #include "minwavert.h"
@@ -36,6 +37,7 @@ Return Value:
     PAGED_CODE();
     // Drain the callback before releasing the miniport or the negotiated format.
     if (m_pNotificationTimer) ExDeleteTimer(m_pNotificationTimer, TRUE, TRUE, NULL);
+    if (m_captureProvider) EtwUnregister(m_captureProvider);
     if (NULL != m_pMiniport)
     {
 
@@ -231,6 +233,13 @@ Return Value:
     if (NT_SUCCESS(ntStatus))
     {
         m_bUnregisterStream = TRUE;
+        if (m_bCapture)
+        {
+            static const GUID provider =
+                { 0x7c142ef1, 0x85ad, 0x4862, { 0xa0, 0x8d, 0x73, 0xc2, 0x1d, 0xc8, 0x41, 0x67 } };
+            if (!NT_SUCCESS(EtwRegister(&provider, nullptr, nullptr, &m_captureProvider)))
+                m_captureProvider = 0;
+        }
     }
 
     return ntStatus;
@@ -706,60 +715,56 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
         return STATUS_INVALID_DEVICE_STATE;
     }
 
-    if (InterlockedCompareExchange(&m_positionBusy, 1, 0)) return STATUS_DEVICE_BUSY;
-
-    LONGLONG packetCounter = m_llPacketCounter;
-    ULONGLONG ullLinearPosition = m_ullLinearPosition;
-    ULONGLONG hnsElapsedTimeCarryForward = m_hnsElapsedTimeCarryForward;
-    ULONGLONG ullDmaTimeStamp = m_ullDmaTimeStamp;
-
-    InterlockedExchange(&m_positionBusy, 0);
-
-    // The 0-based number of the last completed packet
-    // FUTURE-2014/10/27 Update to allow different numbers of packets per WaveRT buffer
-    availablePacketNumber = LODWORD(packetCounter - 1);  // Note this might be ULONG_MAX if called during the first packet
-
-    // If no new packets are available...
-    if (availablePacketNumber == m_ulLastOsReadPacket)
+    // Only another reader or STOP can own this claim. The notifier never takes it.
+    if (InterlockedCompareExchange(&m_captureReader, 1, 0))
     {
-        return STATUS_DEVICE_NOT_READY;
+        InterlockedExchange64(&m_captureStats.lastBusyRead, KeQueryPerformanceCounter(nullptr).QuadPart);
+        InterlockedIncrement(&m_captureStats.busyReads);
+        return STATUS_DEVICE_BUSY;
     }
 
-    // If more than one packet has transferred since the last packet read by
-    // the OS, then those were dropped. That is, a glitch occurred.
+    CapturePacket packet;
+    LONGLONG generation;
+    do
+    {
+        generation = ReadAcquire64(&m_captureGeneration);
+        if (!(generation & 1))
+        {
+            InterlockedExchange(&m_captureReader, 0);
+            return STATUS_DEVICE_NOT_READY;
+        }
+
+        const auto& slot = m_capturePackets[(generation >> 1) & 1];
+        packet = { ReadNoFence64(&slot.counter), ReadNoFence64(&slot.startQpc),
+                   ReadNoFence64(&slot.firstSignal), ReadULongNoFence(&slot.unpublished) };
+        // Acknowledge only the generation copied. Retry only if a newer packet won.
+    } while (InterlockedCompareExchange64(&m_captureGeneration, generation - 1, generation) != generation);
+
+    availablePacketNumber = LODWORD(packet.counter - 1);
     droppedPackets = availablePacketNumber - m_ulLastOsReadPacket - 1;
-    if (droppedPackets > 0)
+    m_ulLastOsReadPacket = availablePacketNumber;
+
+    auto& stats = m_captureStats;
+    const LONGLONG wait = KeQueryPerformanceCounter(nullptr).QuadPart - packet.firstSignal;
+    stats.maxReadTicks = max(stats.maxReadTicks, wait);
+    stats.skipped += droppedPackets;
+    stats.unpublished += packet.unpublished;
+    if (droppedPackets && stats.gapCount < ARRAYSIZE(stats.gaps))
     {
-        // Trace a glitch
+        const LONGLONG busy = InterlockedCompareExchange64(&stats.lastBusyRead, 0, 0);
+        stats.gaps[stats.gapCount++] = { availablePacketNumber, droppedPackets, packet.unpublished,
+            wait, busy >= packet.firstSignal ? busy - packet.firstSignal : -1 };
     }
+    InterlockedExchange(&m_captureReader, 0);
 
-    // Return next packet number to be read
     *PacketNumber = availablePacketNumber;
-
-    // Compute and return timestamp corresponding to the end of the available packet. In a real hardware
-    // driver, the timestamp would be computed in a driver and hardware specific manner. In this sample
-    // driver, it is extrapolated from the sample driver's internal simulated position correlation
-    // [m_ullLinearPosition @ m_ullDmaTimeStamp] and the sample's internal 64-bit packet counter, subtracting
-    // 1 from the packet counter to compute the time at the start of that last completed packet.
-    ULONGLONG linearPositionOfAvailablePacket = packetCounter * (m_ulDmaBufferSize / m_ulNotificationsPerBuffer);
-    // Need to divide by (1000 * 10000 because m_ulDmaMovementRate is average bytes per sec
-    ULONGLONG carryForwardBytes = (hnsElapsedTimeCarryForward * m_ulDmaMovementRate) / 10000000;
-    ULONGLONG deltaLinearPosition = ullLinearPosition + carryForwardBytes - linearPositionOfAvailablePacket;
-    ULONGLONG deltaTimeInHns = deltaLinearPosition * 10000000 / m_ulDmaMovementRate;
-    ULONGLONG timeOfAvailablePacketInHns = ullDmaTimeStamp - deltaTimeInHns;
-    ULONGLONG timeOfAvailablePacketInQpc = timeOfAvailablePacketInHns * m_ullPerformanceCounterFrequency.QuadPart / 10000000;
-
-    *PerformanceCounterValue = timeOfAvailablePacketInQpc;
-
+    *PerformanceCounterValue = packet.startQpc;
     // No flags are defined yet
     *Flags = 0;
 
     // This sample does not internally buffer data so there is never more data
     // than revealed by the results from this routine.
     *MoreData = FALSE;
-
-    // Update the last packet read by the OS
-    m_ulLastOsReadPacket = availablePacketNumber;
 
     return STATUS_SUCCESS;
 }
@@ -984,6 +989,30 @@ NTSTATUS CMiniportWaveRTStream::SetCurrentWritePositionInternal(_In_  ULONG _ulC
 
 //=============================================================================
 #pragma code_seg()
+void CMiniportWaveRTStream::ReportCaptureStats(const CaptureStats& stats, LONGLONG packets)
+{
+    if (!m_captureProvider || !packets || !m_ullPerformanceCounterFrequency.QuadPart) return;
+    const auto us = [this](LONGLONG ticks) { return ticks * 1000000 / m_ullPerformanceCounterFrequency.QuadPart; };
+    WCHAR text[256];
+    if (NT_SUCCESS(RtlStringCchPrintfW(text, ARRAYSIZE(text),
+        L"AstralCapture packets=%lld bytes=%lu notifications=%lu align=%u timerUs=%lld multi=%lu busy=%ld "
+        L"readUs=%lld readBusy=%ld skipped=%lu unpublished=%lu",
+        packets, m_ulDmaBufferSize, m_ulNotificationsPerBuffer, m_pWfExt->Format.nBlockAlign,
+        us(stats.maxTimerTicks), stats.multiTimers, stats.busyTimers, us(stats.maxReadTicks),
+        stats.busyReads, stats.skipped, stats.unpublished)))
+        EtwWriteString(m_captureProvider, 4, 1, nullptr, text);
+
+    for (ULONG i = 0; i < stats.gapCount; ++i)
+    {
+        const auto& gap = stats.gaps[i];
+        if (NT_SUCCESS(RtlStringCchPrintfW(text, ARRAYSIZE(text),
+            L"AstralGap packet=%lu skipped=%lu unpublished=%lu waitUs=%lld busyAfterSignalUs=%lld",
+            gap.packet, gap.skipped, gap.unpublished, us(gap.waitTicks),
+            gap.busyAfterSignal < 0 ? -1LL : us(gap.busyAfterSignal))))
+            EtwWriteString(m_captureProvider, 4, 1, nullptr, text);
+    }
+}
+
 NTSTATUS CMiniportWaveRTStream::SetState
 (
     _In_    KSSTATE State_
@@ -996,20 +1025,32 @@ NTSTATUS CMiniportWaveRTStream::SetState
     switch (State_)
     {
         case KSSTATE_STOP:
-            if (m_KsState == KSSTATE_ACQUIRE)
-            {
-                // Acquire stream resources
-            }
+        {
             if (InterlockedCompareExchange(&m_positionBusy, 1, 0)) return STATUS_DEVICE_BUSY;
-            // Reset DMA
+            CaptureStats snapshot;
+            const LONGLONG packets = m_llPacketCounter;
+            if (m_bCapture)
+            {
+                if (InterlockedCompareExchange(&m_captureReader, 1, 0))
+                {
+                    InterlockedExchange(&m_positionBusy, 0);
+                    return STATUS_DEVICE_BUSY;
+                }
+                InterlockedExchange64(&m_captureGeneration, 0);
+                m_ulLastOsReadPacket = ULONG_MAX;
+                snapshot = m_captureStats;
+                m_captureStats = {};
+                InterlockedExchange(&m_captureReader, 0);
+                m_hnsElapsedTimeCarryForward = 0;
+                m_hnsDPCTimeCarryForward = 0;
+            }
             m_llPacketCounter = 0;
             m_ullPlayPosition = 0;
             m_ullWritePosition = 0;
             m_ullLinearPosition = 0;
             m_ullPresentationPosition = 0;
 
-            // Reset OS read/write positions
-            m_ulLastOsReadPacket = ULONG_MAX;
+            // Reset OS write position
             m_ulCurrentWritePosition = 0;
             m_ulLastOsWritePacket = ULONG_MAX;
             m_bEoSReceived = FALSE;
@@ -1017,7 +1058,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
             InterlockedExchange(&m_positionBusy, 0);
 
+            if (m_bCapture) ReportCaptureStats(snapshot, packets);
             break;
+        }
 
         case KSSTATE_ACQUIRE:
             if (m_KsState == KSSTATE_STOP)
@@ -1061,6 +1104,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
             break;
 
         case KSSTATE_RUN:
+            if (m_bCapture) m_captureStats.lastTimer = 0;
             // Start DMA
             LARGE_INTEGER ullPerfCounterTemp;
             ullPerfCounterTemp = KeQueryPerformanceCounter(&m_ullPerformanceCounterFrequency);
@@ -1108,6 +1152,47 @@ NTSTATUS CMiniportWaveRTStream::SetFormat
 
 //=============================================================================
 #pragma code_seg()
+static void SignalPackets(PLIST_ENTRY list)
+{
+    for (PLIST_ENTRY entry = list->Flink; entry != list; entry = entry->Flink)
+    {
+        auto notification = CONTAINING_RECORD(entry, NotificationListEntry, ListEntry);
+        KeSetEvent(notification->NotificationEvent, 0, 0);
+    }
+}
+
+void CMiniportWaveRTStream::PublishCapturePacket(ULONG packetBytes, LONGLONG previous)
+{
+    // Derive the first-sample timestamp while the DMA timeline is still exclusively ours.
+    const ULONGLONG packetStart = (m_llPacketCounter - 1) * packetBytes;
+    const ULONGLONG deltaHns = m_hnsElapsedTimeCarryForward +
+        (m_ullLinearPosition - packetStart) * 10000000 / m_ulDmaMovementRate;
+    const ULONGLONG startQpc = (m_ullDmaTimeStamp - deltaHns) *
+        m_ullPerformanceCounterFrequency.QuadPart / 10000000;
+
+    const LONGLONG generation = ReadAcquire64(&m_captureGeneration);
+    const LONGLONG next = (generation | 1) + 2;
+    const auto& old = m_capturePackets[(generation >> 1) & 1];
+    auto& slot = m_capturePackets[(next >> 1) & 1];
+    const ULONG missed = static_cast<ULONG>(m_llPacketCounter - previous - 1);
+    const LONGLONG now = KeQueryPerformanceCounter(nullptr).QuadPart;
+    WriteNoFence64(&slot.counter, m_llPacketCounter);
+    WriteNoFence64(&slot.startQpc, startQpc);
+
+    // Carry forward only unacknowledged notifications. The single writer can lose
+    // this CAS only to a reader acknowledging the previous generation.
+    if (generation & 1)
+    {
+        WriteNoFence64(&slot.firstSignal, old.firstSignal);
+        WriteULongNoFence(&slot.unpublished, old.unpublished + missed);
+        if (InterlockedCompareExchange64(&m_captureGeneration, next, generation) == generation)
+            return;
+    }
+    WriteNoFence64(&slot.firstSignal, now);
+    WriteULongNoFence(&slot.unpublished, missed);
+    InterlockedExchange64(&m_captureGeneration, next);
+}
+
 VOID CMiniportWaveRTStream::UpdatePosition
 (
     _In_ LARGE_INTEGER ilQPC
@@ -1186,6 +1271,20 @@ VOID CMiniportWaveRTStream::UpdatePosition
     // Update the DMA time stamp for the next call to GetPosition()
     //
     m_ullDmaTimeStamp = hnsCurrentTime;
+
+    // Position queries and the timer share m_positionBusy. Publish only after the DMA write.
+    if (m_bCapture && m_ulNotificationsPerBuffer)
+    {
+        const ULONG packetBytes = m_ulDmaBufferSize / m_ulNotificationsPerBuffer;
+        if (!packetBytes) return;
+        const LONGLONG previous = m_llPacketCounter;
+        m_llPacketCounter = m_ullLinearPosition / packetBytes;
+        if (m_llPacketCounter > previous)
+        {
+            PublishCapturePacket(packetBytes, previous);
+            SignalPackets(&m_NotificationList);
+        }
+    }
 }
 
 //=============================================================================
@@ -1208,6 +1307,19 @@ ByteDisplacement - # of bytes to process.
 {
     // After a late timer, process only the last DMA revolution.
     const ULONG skipped = ByteDisplacement > m_ulDmaBufferSize ? ByteDisplacement - m_ulDmaBufferSize : 0;
+    if (skipped)
+    {
+        // At most one SHM ring can be waiting. Keep discarded audio out of live DMA pages.
+        const ULONG frameBytes = m_pWfExt->Format.nBlockAlign;
+        ULONG discard = min(skipped / frameBytes, ASTRAL_CAPACITY);
+        BYTE scratch[512];
+        while (discard)
+        {
+            const ULONG frames = min(discard, static_cast<ULONG>(sizeof(scratch)) / frameBytes);
+            read_capture_frames(scratch, frames, m_pcmBits);
+            discard -= frames;
+        }
+    }
     ByteDisplacement -= skipped;
     ULONG bufferOffset = static_cast<ULONG>((m_ullLinearPosition + skipped) % m_ulDmaBufferSize);
     while (ByteDisplacement > 0)
@@ -1364,7 +1476,19 @@ TimerNotifyRT
     }
 
     // A concurrent position query advances the same clock. Never spin in the timer.
-    if (InterlockedCompareExchange(&_this->m_positionBusy, 1, 0)) return;
+    if (_this->m_bCapture)
+    {
+        auto& stats = _this->m_captureStats;
+        const LONGLONG now = KeQueryPerformanceCounter(nullptr).QuadPart;
+        const LONGLONG last = InterlockedExchange64(&stats.lastTimer, now);
+        if (last && now - last > stats.maxTimerTicks)
+            InterlockedExchange64(&stats.maxTimerTicks, now - last);
+    }
+    if (InterlockedCompareExchange(&_this->m_positionBusy, 1, 0))
+    {
+        if (_this->m_bCapture) InterlockedIncrement(&_this->m_captureStats.busyTimers);
+        return;
+    }
     if (_this->m_KsState != KSSTATE_RUN || !_this->m_ullPerformanceCounterFrequency.QuadPart)
     {
         InterlockedExchange(&_this->m_positionBusy, 0);
@@ -1380,6 +1504,15 @@ TimerNotifyRT
     // to convert to milliseconds may cause us to lose some of the time, so we will carry the remainder forward.
 
     ULONG TimeElapsedInMS = (ULONG)(hnsCurrentTime - _this->m_ullLastDPCTimeStamp + _this->m_hnsDPCTimeCarryForward)/10000;
+
+    if (_this->m_bCapture)
+    {
+        const LONGLONG previous = _this->m_llPacketCounter;
+        _this->UpdatePosition(qpc);
+        if (_this->m_llPacketCounter - previous > 1)
+            ++_this->m_captureStats.multiTimers;
+        goto End;
+    }
 
     if (TimeElapsedInMS >= _this->m_ulNotificationIntervalMs)
     {
@@ -1411,19 +1544,8 @@ TimerNotifyRT
     // 1. Driver consumed a complete buffer for this stream
     // 2. Driver consumed a partial buffer containing EoS for this stream
 
-    if (!IsListEmpty(&_this->m_NotificationList) &&
-        (bufferCompleted || _this->m_bLastBufferRendered))
-    {
-        PLIST_ENTRY leCurrent = _this->m_NotificationList.Flink;
-        while (leCurrent != &_this->m_NotificationList)
-        {
-            NotificationListEntry* nleCurrent = CONTAINING_RECORD( leCurrent, NotificationListEntry, ListEntry);
-            KeSetEvent(nleCurrent->NotificationEvent, 0, 0);
-
-            leCurrent = leCurrent->Flink;
-        }
-    }
-
+    if (bufferCompleted || _this->m_bLastBufferRendered)
+        SignalPackets(&_this->m_NotificationList);
     if (_this->m_bLastBufferRendered)
     {
         ExCancelTimer(_this->m_pNotificationTimer, NULL);

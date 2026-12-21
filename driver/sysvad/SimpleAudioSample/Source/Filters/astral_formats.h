@@ -1,22 +1,24 @@
 #pragma once
 
-// Both pins prefer float and share one format table. Each PCM width has
+// Both pins share one format table. Each PCM width has
 // its own exact range to avoid advertising unsupported intermediate widths.
 #define ASTRAL_AUDIO_TYPE(subtype) STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), \
     STATIC_KSDATAFORMAT_SUBTYPE_##subtype, STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)
-#define ASTRAL_FORMAT(subtype, bits) \
+#define ASTRAL_FORMAT(subtype, bits, mask) \
     { { sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE), 0, 0, 0, ASTRAL_AUDIO_TYPE(subtype) }, \
       { { WAVE_FORMAT_EXTENSIBLE, 2, 48000, 48000 * (bits / 4), bits / 4, bits, \
           sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX) }, \
-        bits, KSAUDIO_SPEAKER_STEREO, STATIC_KSDATAFORMAT_SUBTYPE_##subtype } }
+        bits, mask, STATIC_KSDATAFORMAT_SUBTYPE_##subtype } }
 
 static KSDATAFORMAT_WAVEFORMATEXTENSIBLE AstralFormats[] =
 {
-    ASTRAL_FORMAT(IEEE_FLOAT, 32),
-    ASTRAL_FORMAT(PCM, 16),
-    ASTRAL_FORMAT(PCM, 24),
-    ASTRAL_FORMAT(PCM, 32)
+    ASTRAL_FORMAT(IEEE_FLOAT, 32, KSAUDIO_SPEAKER_STEREO),
+    ASTRAL_FORMAT(PCM, 16, KSAUDIO_SPEAKER_STEREO),
+    ASTRAL_FORMAT(PCM, 24, KSAUDIO_SPEAKER_STEREO),
+    ASTRAL_FORMAT(PCM, 32, KSAUDIO_SPEAKER_STEREO)
 };
+
+static KSDATAFORMAT_WAVEFORMATEXTENSIBLE MicArrayPreferredFormat = ASTRAL_FORMAT(PCM, 16, 0);
 
 #define ASTRAL_RANGE(subtype, bits) \
     { { sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0, ASTRAL_AUDIO_TYPE(subtype) }, \
