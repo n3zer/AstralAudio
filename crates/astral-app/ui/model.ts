@@ -15,6 +15,7 @@ export type SignalMode = "Stereo" | "Left" | "Right" | "Mono";
 export type BindingTarget =
   | { ChannelMute: number }
   | { ChannelSolo: number }
+  | { ChannelFxBypass: number }
   | { ChannelFader: number }
   | { ChannelPan: number }
   | { SendMute: [number, number] }
@@ -58,6 +59,7 @@ export interface Channel extends Level {
   role: "Input" | "Group" | "Output";
   name: string;
   solo: boolean;
+  fx_bypass: boolean;
   pan: number;
   signal_mode: SignalMode;
   pinned_right: boolean;
@@ -95,6 +97,7 @@ export interface Snapshot {
   start_with_windows: boolean;
   safety_limiter: boolean;
   active_scene: string | null;
+  copied_insert: string | null;
 }
 export type Drag =
   | { Channel: number }
@@ -180,6 +183,42 @@ export async function duplicateFxChain(srcIdx: number, dstIdx: number) {
   try {
     await invoke("duplicate_fx_chain", { srcIdx, dstIdx });
     update({ message: "Duplicated FX chain" });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
+export async function duplicateInsert(
+  srcCh: number,
+  srcInsert: number,
+  dstCh: number,
+  dstInsert: number | null = null,
+) {
+  update({ error: "", message: "" });
+  try {
+    await invoke("duplicate_insert", { srcCh, srcInsert, dstCh, dstInsert });
+    update({ message: "Duplicated plugin" });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
+export async function copyInsert(srcCh: number, srcInsert: number) {
+  try {
+    await invoke("copy_insert", { srcCh, srcInsert });
+  } catch (e) {
+    fail(e);
+  }
+  await hydrate().catch(fail);
+}
+export async function pasteInsert(
+  dstCh: number,
+  dstInsert: number | null = null,
+) {
+  update({ error: "", message: "" });
+  try {
+    await invoke("paste_insert", { dstCh, dstInsert });
+    update({ message: "Pasted plugin" });
   } catch (e) {
     fail(e);
   }
@@ -281,6 +320,15 @@ export function setSolo(i: number, solo: boolean) {
   const c = state.data!.channels[i];
   control(i, { ...c, solo }, { Solo: [i, solo] });
 }
+export function setFxBypass(i: number, bypassed: boolean) {
+  const data = state.data!;
+  const channel = { ...data.channels[i], fx_bypass: bypassed };
+  update({ data: { ...data, channels: data.channels.with(i, channel) } });
+  invoke("set_channel_fx_bypass", { i, bypassed }).catch((e) => {
+    fail(e);
+    void hydrate().catch(fail);
+  });
+}
 export function setPan(i: number, pan: number) {
   const clamped = Math.max(-1, Math.min(1, pan));
   const c = state.data!.channels[i];
@@ -347,6 +395,9 @@ export function formatBindingTarget(
   const chName = (i: number) => channels[i]?.name ?? "Ch " + (i + 1);
   if ("ChannelMute" in target) return chName(target.ChannelMute) + " Mute";
   if ("ChannelSolo" in target) return chName(target.ChannelSolo) + " Solo";
+  if ("ChannelFxBypass" in target) {
+    return chName(target.ChannelFxBypass) + " FX Bypass";
+  }
   if ("ChannelFader" in target) return chName(target.ChannelFader) + " Fader";
   if ("ChannelPan" in target) return chName(target.ChannelPan) + " Pan";
   if ("SendMute" in target) {

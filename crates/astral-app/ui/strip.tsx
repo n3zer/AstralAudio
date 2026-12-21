@@ -3,17 +3,22 @@ import { Cable, GripVertical, Pin, Power, Route, Save, X } from "./icons";
 import {
   act,
   adjust,
+  copyInsert,
+  duplicateInsert,
   edit,
   file,
   listInputDevices,
   listOutputDevices,
   mix,
+  pasteInsert,
   setChannelColor,
   setChannelInput,
   setChannelOutput,
+  setFxBypass,
   setMode,
   setPan,
   setSolo,
+  useMixer,
   type Channel,
   type InputDeviceInfo,
   type Level,
@@ -334,7 +339,12 @@ function OutputControls({
     </>
   );
 }
-function Insert({ c, i, j }: { j: number } & Props) {
+function Insert({
+  c,
+  i,
+  j,
+  channels,
+}: { j: number; channels: Channel[] } & Props) {
   const s = c.slots[j];
   const wetMenu = controlMenuProps(
     () => mix(i, j, { wet: 1 }),
@@ -357,6 +367,36 @@ function Insert({ c, i, j }: { j: number } & Props) {
   const insertMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const otherTargets: MenuItem[] = channels
+      .map((ch, idx) => ({ ch, idx }))
+      .filter(({ idx }) => idx !== i)
+      .map(({ ch, idx }) => ({
+        kind: "item",
+        label: ch.name,
+        action: () => void duplicateInsert(i, j, idx, null),
+      }));
+    const copyItems: MenuItem[] = [
+      {
+        kind: "item",
+        label: "Copy Plugin",
+        action: () => void copyInsert(i, j),
+      },
+      {
+        kind: "item",
+        label: "Duplicate",
+        hint: "Ctrl+Drag",
+        action: () => void duplicateInsert(i, j, i, j + 1),
+      },
+      ...(otherTargets.length > 0
+        ? [
+            {
+              kind: "submenu" as const,
+              label: "Duplicate to…",
+              items: otherTargets,
+            },
+          ]
+        : []),
+    ];
     const items: MenuItem[] = s.missing
       ? [
           {
@@ -364,6 +404,9 @@ function Insert({ c, i, j }: { j: number } & Props) {
             label: "Locate Plugin…",
             action: () => void file("plugin", i, j),
           },
+          { kind: "divider" },
+          ...copyItems,
+          { kind: "divider" },
           {
             kind: "item",
             label: "Remove",
@@ -387,6 +430,8 @@ function Insert({ c, i, j }: { j: number } & Props) {
             hint: "Alt+Click",
             action: () => mix(i, j, { wet: 1 }),
           },
+          { kind: "divider" },
+          ...copyItems,
           ...bindingMenuItems({ InsertBypass: [i, j] }),
           { kind: "divider" },
           {
@@ -479,15 +524,68 @@ function Insert({ c, i, j }: { j: number } & Props) {
     </section>
   );
 }
-function Rack({ c, i }: Props) {
+function Rack({
+  c,
+  i,
+  channels,
+  copiedInsert,
+}: Props & { channels: Channel[]; copiedInsert: string | null }) {
   const end = useTarget(i, c.slots.length);
+  const openInsertsMenu = (e: React.MouseEvent) => {
+    if (!copiedInsert) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openMenu(e.clientX, e.clientY, [
+      {
+        kind: "item",
+        label: "Paste Plugin: " + copiedInsert,
+        action: () => void pasteInsert(i, null),
+      },
+      { kind: "divider" },
+      {
+        kind: "item",
+        label: c.fx_bypass ? "Enable FX Chain" : "Toggle FX Bypass",
+        action: () => setFxBypass(i, !c.fx_bypass),
+      },
+    ]);
+  };
   return (
     <>
-      <div className="row section-title">
+      <div className="row section-title" onContextMenu={openInsertsMenu}>
         <h3>Inserts · {c.slots.length}</h3>
+        <button
+          type="button"
+          className="ml-auto fx-bypass"
+          aria-label={
+            c.fx_bypass
+              ? "Enable all FX on " + c.name
+              : "Bypass all FX on " + c.name
+          }
+          aria-pressed={c.fx_bypass}
+          title={
+            c.fx_bypass
+              ? "FX Bypassed — Click to enable all inserts"
+              : "Bypass all inserts (preserves individual bypass states)"
+          }
+          onClick={() => setFxBypass(i, !c.fx_bypass)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openMenu(e.clientX, e.clientY, [
+              {
+                kind: "item",
+                label: c.fx_bypass ? "Enable FX Chain" : "Bypass FX Chain",
+                action: () => setFxBypass(i, !c.fx_bypass),
+              },
+              ...bindingMenuItems({ ChannelFxBypass: i }),
+            ]);
+          }}
+        >
+          FX
+        </button>
         <Handle
           drag={{ Chain: i }}
-          className="ml-auto save-chain handle"
+          className="save-chain handle"
           label={
             c.slots.length > 0
               ? "Save FX Chain · Drag to another strip to duplicate"
@@ -500,10 +598,15 @@ function Rack({ c, i }: Props) {
           <Save />
         </Handle>
       </div>
-      {c.slots.map((s, j) => (
-        <Insert c={c} i={i} j={j} key={s.name + j} />
-      ))}
-      <div {...end} className="well">
+      <div
+        className="inserts-list"
+        data-fx-bypassed={c.fx_bypass || undefined}
+      >
+        {c.slots.map((s, j) => (
+          <Insert c={c} i={i} j={j} channels={channels} key={s.name + j} />
+        ))}
+      </div>
+      <div {...end} className="well" onContextMenu={openInsertsMenu}>
         Drop plugin here
       </div>
     </>
@@ -853,6 +956,7 @@ export function Strip({
   onSaveScene: () => void;
 }) {
   const c = channels[i];
+  const copiedInsert = useMixer().data?.copied_insert ?? null;
   const dropSide = useDropSide(i);
   const [renameNonce, setRenameNonce] = useState(0);
   const [cableRenameNonce, setCableRenameNonce] = useState(0);
@@ -893,6 +997,11 @@ export function Strip({
         : []),
       {
         kind: "item",
+        label: c.fx_bypass ? "Enable FX Chain" : "Toggle FX Bypass",
+        action: () => setFxBypass(i, !c.fx_bypass),
+      },
+      {
+        kind: "item",
         label: c.pinned_right ? "Unpin from Right" : "Pin to Right",
         action: () => void act({ Pin: [i, !c.pinned_right] }),
       },
@@ -902,6 +1011,16 @@ export function Strip({
               kind: "item" as const,
               label: "Rename Windows Device…",
               action: () => setCableRenameNonce((n) => n + 1),
+            },
+          ]
+        : []),
+      ...(copiedInsert
+        ? [
+            { kind: "divider" as const },
+            {
+              kind: "item" as const,
+              label: "Paste Plugin: " + copiedInsert,
+              action: () => void pasteInsert(i, null),
             },
           ]
         : []),
@@ -993,7 +1112,7 @@ export function Strip({
         </div>
       </header>
       <div className="routing">
-        <Rack i={i} c={c} />
+        <Rack i={i} c={c} channels={channels} copiedInsert={copiedInsert} />
         <div className="row section-title sends justify-between">
           <h3>Sends · {c.sends.length}</h3>
           <Handle drag={{ Send: i }} label={"Drag to route " + c.name}>

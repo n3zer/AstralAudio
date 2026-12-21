@@ -34,6 +34,7 @@ struct Console {
     bindings_path: Option<PathBuf>,
     bindings: BindingsStore,
     learning: Option<BindingTarget>,
+    copied_insert: Option<PresetSlot>,
     dirty_since: Option<Instant>,
 }
 type Shared = Mutex<Console>;
@@ -68,6 +69,7 @@ enum Action {
     OutputDevice(usize, Option<String>),
     Fader(usize, Option<usize>, f32, bool),
     Solo(usize, bool),
+    ChannelFxBypass(usize, bool),
     Pan(usize, f32),
     Mode(usize, SignalMode),
     SafetyLimiter(bool),
@@ -102,6 +104,10 @@ impl Console {
                     return None;
                 }
                 Some(Action::Solo(*i, !c.solo))
+            }
+            BindingTarget::ChannelFxBypass(i) => {
+                let c = s.channels.get(*i)?;
+                Some(Action::ChannelFxBypass(*i, !c.fx_bypass))
             }
             BindingTarget::ChannelFader(i) => {
                 let c = s.channels.get(*i)?;
@@ -203,6 +209,72 @@ impl Console {
         Ok(clean)
     }
 
+    fn duplicate_insert(
+        &mut self,
+        src_ch: usize,
+        src_insert: usize,
+        dst_ch: usize,
+        dst_insert: Option<usize>,
+    ) -> Result<bool> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let Some(slot) = self
+            .session
+            .channels
+            .get(src_ch)
+            .and_then(|c| c.chain.slots.get(src_insert))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let Some(dst) = self.session.channels.get_mut(dst_ch) else {
+            return Ok(false);
+        };
+        let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
+        dst.chain.slots.insert(at, slot);
+        self.audio
+            .refresh(&mut self.session, &self.index, &[dst_ch])?;
+        self.mark_dirty();
+        Ok(true)
+    }
+
+    fn copy_insert(&mut self, src_ch: usize, src_insert: usize) -> Result<Option<String>> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let Some(slot) = self
+            .session
+            .channels
+            .get(src_ch)
+            .and_then(|c| c.chain.slots.get(src_insert))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let name = slot.name.clone();
+        self.copied_insert = Some(slot);
+        Ok(Some(name))
+    }
+
+    fn paste_insert(&mut self, dst_ch: usize, dst_insert: Option<usize>) -> Result<bool> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let Some(slot) = self.copied_insert.clone() else {
+            return Ok(false);
+        };
+        let Some(dst) = self.session.channels.get_mut(dst_ch) else {
+            return Ok(false);
+        };
+        let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
+        dst.chain.slots.insert(at, slot);
+        self.audio
+            .refresh(&mut self.session, &self.index, &[dst_ch])?;
+        self.mark_dirty();
+        Ok(true)
+    }
+
     fn duplicate_fx_chain(&mut self, src_idx: usize, dst_idx: usize) -> Result<usize> {
         if self.editing.is_some() {
             return Err("Close the plugin editor to finish applying its state first".into());
@@ -291,7 +363,7 @@ impl Console {
                     .collect();
                 json!({
                     "id": c.id, "role": c.role, "name": c.name,
-                    "gain": c.gain, "mute": c.mute, "solo": c.solo, "pan": c.pan,
+                    "gain": c.gain, "mute": c.mute, "solo": c.solo, "fx_bypass": c.fx_bypass, "pan": c.pan,
                     "signal_mode": c.signal_mode,
                     "pinned_right": c.pinned_right,
                     "input_device": c.input_device,
@@ -323,7 +395,8 @@ impl Console {
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
             "safety_limiter": self.settings.safety_limiter,
-            "active_scene": self.settings.active_scene
+            "active_scene": self.settings.active_scene,
+            "copied_insert": self.copied_insert.as_ref().map(|s| &s.name)
         })
     }
 
@@ -385,6 +458,7 @@ impl Console {
             }
             Action::Fader(i, None, ..)
             | Action::Solo(i, _)
+            | Action::ChannelFxBypass(i, _)
             | Action::Pan(i, _)
             | Action::Mode(i, _)
             | Action::Pin(i, _)
@@ -536,6 +610,12 @@ impl Console {
                 s.channels[i].solo = solo;
                 if let Some(ctrl) = self.audio.control(s, &s.channels[i]) {
                     ctrl.set_solo(solo);
+                }
+            }
+            Action::ChannelFxBypass(i, bypassed) => {
+                s.channels[i].fx_bypass = bypassed;
+                if let Some(ctrl) = self.audio.control(s, &s.channels[i]) {
+                    ctrl.set_fx_bypass(bypassed);
                 }
             }
             Action::Pan(i, pan) => {
@@ -1193,11 +1273,65 @@ fn set_channel_color(app: AppHandle, i: usize, color: Option<String>) -> Reply {
     result
 }
 #[tauri::command]
+fn duplicate_insert(
+    app: AppHandle,
+    src_ch: usize,
+    src_insert: usize,
+    dst_ch: usize,
+    dst_insert: Option<usize>,
+) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .duplicate_insert(src_ch, src_insert, dst_ch, dst_insert)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
+fn copy_insert(app: AppHandle, src_ch: usize, src_insert: usize) -> Reply {
+    locked(&app)
+        .copy_insert(src_ch, src_insert)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn paste_insert(app: AppHandle, dst_ch: usize, dst_insert: Option<usize>) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .paste_insert(dst_ch, dst_insert)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
 fn duplicate_fx_chain(app: AppHandle, src_idx: usize, dst_idx: usize) -> Reply {
     let mut c = locked(&app);
     let result = c
         .duplicate_fx_chain(src_idx, dst_idx)
         .map(|_| ())
+        .map_err(|e| e.to_string());
+    let wake = c.dirty_since.is_some();
+    drop(c);
+    if wake {
+        wake_service(&app);
+    }
+    result
+}
+#[tauri::command]
+fn set_channel_fx_bypass(app: AppHandle, i: usize, bypassed: bool) -> Reply {
+    let mut c = locked(&app);
+    let result = c
+        .apply(Action::ChannelFxBypass(i, bypassed))
         .map_err(|e| e.to_string());
     let wake = c.dirty_since.is_some();
     drop(c);
@@ -1433,6 +1567,7 @@ pub fn run(start_minimized: bool) -> Result {
         bindings_path,
         bindings,
         learning: None,
+        copied_insert: None,
         dirty_since: None,
     };
     tauri::Builder::default()
@@ -1448,6 +1583,7 @@ pub fn run(start_minimized: bool) -> Result {
             list_output_devices,
             set_channel_output,
             set_channel_color,
+            set_channel_fx_bypass,
             list_scenes,
             save_scene,
             create_empty_scene,
@@ -1461,6 +1597,9 @@ pub fn run(start_minimized: bool) -> Result {
             set_midi_input,
             start_binding_learn,
             cancel_binding_learn,
+            duplicate_insert,
+            copy_insert,
+            paste_insert,
             duplicate_fx_chain,
             change,
             set_channel_mode,
@@ -1604,8 +1743,126 @@ mod tests {
             bindings_path: None,
             bindings: BindingsStore::default(),
             learning: None,
+            copied_insert: None,
             dirty_since: None,
         }
+    }
+
+    #[test]
+    fn duplicate_and_copy_paste_insert_preserve_state_after_source_removed() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-dup-ins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.astral");
+
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+
+        let mut vst = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Vst3,
+            name: "Pro-Q".into(),
+            vendor: "Test".into(),
+            id: "vst3.proq".into(),
+            path: "ProQ.vst3".into(),
+        });
+        vst.bypass = true;
+        vst.wet_dry = 0.63;
+        vst.component_state = Some(vec![7, 8, 9, 255]);
+        vst.controller_state = Some(vec![1, 2]);
+        c.session.channels[0].chain.slots.push(vst.clone());
+
+        // Out-of-bounds indices are safely ignored without panicking.
+        assert!(!c.duplicate_insert(99, 0, 1, None)?);
+        assert!(!c.duplicate_insert(0, 99, 1, None)?);
+        assert!(!c.duplicate_insert(0, 0, 99, None)?);
+        assert!(c.copy_insert(0, 99)?.is_none());
+        assert!(!c.paste_insert(1, None)?); // empty clipboard
+        assert!(c.dirty_since.is_none());
+
+        // Duplicate to another channel (append) leaves source untouched.
+        assert!(c.duplicate_insert(0, 0, 1, None)?);
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.session.channels[0].chain.slots, vec![vst.clone()]);
+        assert_eq!(c.session.channels[1].chain.slots, vec![vst.clone()]);
+
+        // Duplicate onto the same channel right below itself.
+        c.dirty_since = None;
+        assert!(c.duplicate_insert(0, 0, 0, Some(1))?);
+        assert_eq!(c.session.channels[0].chain.slots.len(), 2);
+        assert_eq!(c.session.channels[0].chain.slots[1], vst);
+        assert!(c.dirty_since.is_some());
+
+        // Copy snapshot survives removing the original source inserts.
+        assert_eq!(c.copy_insert(0, 0)?.as_deref(), Some("Pro-Q"));
+        assert_eq!(c.snapshot()["copied_insert"], "Pro-Q");
+        c.session.channels[0].chain.slots.clear();
+        assert!(c.paste_insert(2, None)?);
+        assert_eq!(c.session.channels[2].chain.slots, vec![vst.clone()]);
+
+        // Save/load round-trip preserves full state on pasted clone.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert_eq!(restored.channels[2].chain.slots[0], vst);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn fx_bypass_persists_defaults_and_toggles() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-fx-bypass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.astral");
+
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+
+        let mut slot = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Clap,
+            name: "Eq".into(),
+            vendor: "Test".into(),
+            id: "org.test.eq".into(),
+            path: "Eq.clap".into(),
+        });
+        slot.bypass = true;
+        c.session.channels[0].chain.slots.push(slot);
+
+        assert_eq!(c.snapshot()["channels"][0]["fx_bypass"], false);
+
+        // Toggle via BindingTarget::ChannelFxBypass without altering slot bypass.
+        let action = c
+            .binding_action_for_target(&BindingTarget::ChannelFxBypass(0), None)
+            .ok_or("expected action")?;
+        c.apply(action)?;
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.snapshot()["channels"][0]["fx_bypass"], true);
+        assert!(c.session.channels[0].chain.slots[0].bypass);
+
+        // Save/load round-trip preserves fx_bypass and individual slot bypass.
+        c.apply(Action::Save(path.clone(), None))?;
+        let restored = SessionPreset::load(&path)?;
+        assert!(restored.channels[0].fx_bypass);
+        assert!(!restored.channels[1].fx_bypass);
+        assert!(restored.channels[0].chain.slots[0].bypass);
+
+        // Legacy preset without `fx_bypass` defaults cleanly to false.
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        if let Some(obj) = json["channels"][0].as_object_mut() {
+            obj.remove("fx_bypass");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let legacy = SessionPreset::load(&path)?;
+        assert!(!legacy.channels[0].fx_bypass);
+
+        // Toggle back off leaves individual slot bypass intact.
+        let off = c
+            .binding_action_for_target(&BindingTarget::ChannelFxBypass(0), None)
+            .ok_or("expected action")?;
+        c.apply(off)?;
+        assert_eq!(c.snapshot()["channels"][0]["fx_bypass"], false);
+        assert!(c.session.channels[0].chain.slots[0].bypass);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]

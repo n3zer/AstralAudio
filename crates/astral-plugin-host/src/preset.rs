@@ -135,6 +135,8 @@ pub struct ChannelPreset {
     #[serde(default)]
     pub solo: bool,
     #[serde(default)]
+    pub fx_bypass: bool,
+    #[serde(default)]
     pub pan: f32,
     #[serde(default)]
     pub signal_mode: SignalMode,
@@ -160,6 +162,8 @@ struct RawChannelPreset {
     #[serde(default)]
     solo: bool,
     #[serde(default)]
+    fx_bypass: bool,
+    #[serde(default)]
     pan: f32,
     #[serde(default)]
     signal_mode: SignalMode,
@@ -183,6 +187,7 @@ impl From<RawChannelPreset> for ChannelPreset {
             gain: raw.gain,
             mute: raw.mute,
             solo: raw.solo,
+            fx_bypass: raw.fx_bypass,
             pan: if raw.pan.is_finite() {
                 raw.pan.clamp(-1.0, 1.0)
             } else {
@@ -394,6 +399,7 @@ mod tests {
                     gain: 0.5,
                     mute: i == 2,
                     solo: i == 1,
+                    fx_bypass: i == 2,
                     pan: match i {
                         0 => -0.5,
                         1 => 0.0,
@@ -437,6 +443,7 @@ mod tests {
                     obj.remove("output_device");
                     obj.remove("color");
                     obj.remove("solo");
+                    obj.remove("fx_bypass");
                     obj.remove("pan");
                 }
             }
@@ -450,6 +457,7 @@ mod tests {
         assert!(restored.channels.iter().all(|c| c.output_device.is_none()));
         assert!(restored.channels.iter().all(|c| c.color.is_none()));
         assert!(restored.channels.iter().all(|c| !c.solo));
+        assert!(restored.channels.iter().all(|c| !c.fx_bypass));
         assert!(restored.channels.iter().all(|c| c.pan == 0.0));
         // Invalid color strings deserialize safely to None; valid hex normalizes case.
         if let Some(channels) = legacy["channels"].as_array_mut() {

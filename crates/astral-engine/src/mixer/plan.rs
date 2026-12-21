@@ -151,11 +151,13 @@ impl Plan {
                 !any_solo || is_output || nodes[src].solo.load(Relaxed) || nodes[src].solo_pass;
             let node = &mut nodes[src];
             node.apply_mode(n);
-            let fx = self.chains[src]
-                .as_mut()
-                .and_then(Arc::get_mut)
-                .ok_or(ChainError::Shared)?;
-            fx.process(&mut node.left[..n], &mut node.right[..n])?;
+            if !node.fx_bypass.load(Relaxed) {
+                let fx = self.chains[src]
+                    .as_mut()
+                    .and_then(Arc::get_mut)
+                    .ok_or(ChainError::Shared)?;
+                fx.process(&mut node.left[..n], &mut node.right[..n])?;
+            }
             let step = &mut self.steps[src];
             mix(nodes, src, &mut step.pre, n, audible);
             nodes[src].apply_fader(n, audible, is_output && safety_limiter);

@@ -28,6 +28,7 @@ pub fn channel(id: u32, role: Role, name: &str) -> ChannelPreset {
         gain: 1.,
         mute: false,
         solo: false,
+        fx_bypass: false,
         pan: 0.,
         signal_mode: SignalMode::Stereo,
         pinned_right: role == Role::Output,
@@ -324,6 +325,7 @@ impl Audio {
                     control.fader.set_gain(c.gain);
                     control.fader.set_mute(c.mute);
                     control.set_solo(c.solo);
+                    control.set_fx_bypass(c.fx_bypass);
                     control.set_pan(c.pan);
                     control.set_mode(channel_mode(c.signal_mode));
                 }
@@ -403,6 +405,7 @@ impl Audio {
             ctrl.fader.set_gain(c.gain);
             ctrl.fader.set_mute(c.mute);
             ctrl.set_solo(c.solo);
+            ctrl.set_fx_bypass(c.fx_bypass);
             ctrl.set_pan(c.pan);
             ctrl.set_mode(channel_mode(c.signal_mode));
             let publisher = ctrl.fx.publisher();

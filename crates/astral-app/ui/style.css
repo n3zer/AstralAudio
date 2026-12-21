@@ -601,6 +601,35 @@ input.name:not([type="range"]) {
 .section-title button {
   color: var(--label);
 }
+.section-title .fx-bypass {
+  height: 20px;
+  min-width: 26px;
+  padding: 0 5px;
+  margin-right: 2px;
+  border: 1px solid #353535;
+  border-radius: 3px;
+  background: var(--canvas);
+  color: var(--label);
+  font:
+    600 9px/1 Consolas,
+    monospace;
+}
+.section-title .fx-bypass:hover {
+  background: #252525;
+  color: var(--ink);
+  border-color: #555;
+}
+.section-title .fx-bypass[aria-pressed="true"] {
+  background: #d8d8d8;
+  border-color: #ffffff;
+  color: #121212;
+}
+.section-title .fx-bypass[aria-pressed="true"]:hover {
+  background: #ffffff;
+}
+.inserts-list[data-fx-bypassed="true"] .slot {
+  opacity: 0.48;
+}
 .section-title .save-chain {
   padding: 0 4px;
   cursor: pointer;
@@ -1319,6 +1348,15 @@ dialog .primary:focus-visible {
   outline-offset: -2px;
   background-color: #282828;
 }
+[data-over][data-copy="true"] {
+  outline: 1px dashed #ffffff;
+  outline-offset: -2px;
+  background-color: #222222;
+}
+.ghost[data-copy="true"] {
+  border-color: #d0d0d0;
+  color: #ffffff;
+}
 article[data-drop-side] {
   outline: none;
   background-color: var(--surface);
@@ -1380,6 +1418,12 @@ article[data-drop-side="after"]::after {
     monospace;
   color: var(--soft);
   white-space: nowrap;
+}
+.ctx-submenu {
+  min-width: 148px;
+  max-height: 280px;
+  overflow-y: auto;
+  z-index: 1001;
 }
 .ctx-divider {
   height: 1px;
@@ -1515,4 +1559,247 @@ article[data-drop-side="after"]::after {
   .clips i::before {
     forced-color-adjust: none;
   }
+}
+
+/* Routing Matrix view */
+.matrix-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--soft);
+  font-size: 12px;
+  background: var(--canvas);
+}
+.matrix-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--canvas);
+  padding: 12px;
+}
+.matrix-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  color: var(--ink);
+}
+.matrix-corner,
+.matrix-col-head,
+.matrix-row-head,
+.matrix-cell-wrap {
+  padding: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  box-sizing: border-box;
+}
+.matrix-corner,
+.matrix-col-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.matrix-corner {
+  left: 0;
+  z-index: 4;
+  width: 212px;
+  min-width: 212px;
+  height: 52px;
+  border-left: 1px solid var(--line);
+  text-align: left;
+  padding: 0 10px;
+  font:
+    500 10px/1 Consolas,
+    monospace;
+  color: var(--soft);
+  letter-spacing: 0.04em;
+}
+.matrix-col-head {
+  width: 108px;
+  min-width: 108px;
+  max-width: 108px;
+  height: 52px;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: bottom;
+}
+.matrix-col-head[data-accent="true"] {
+  background: color-mix(in srgb, var(--channel-accent) 11%, var(--surface));
+}
+.matrix-col-head[data-accent="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--channel-accent);
+  pointer-events: none;
+}
+.matrix-row-head {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 212px;
+  min-width: 212px;
+  max-width: 212px;
+  height: 44px;
+  padding: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  text-align: left;
+  font-weight: 500;
+}
+.matrix-row-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 8px 0 10px;
+}
+.matrix-row-head[data-accent="true"] {
+  background: color-mix(in srgb, var(--channel-accent) 11%, var(--surface));
+}
+.matrix-row-head[data-accent="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--channel-accent);
+  pointer-events: none;
+}
+.matrix-badge {
+  display: inline-block;
+  flex: none;
+  width: 29px;
+  border: 1px solid #393939;
+  border-radius: 2px;
+  color: #bdbdbd;
+  text-align: center;
+  font:
+    10px/14px Consolas,
+    monospace;
+}
+.matrix-col-head .matrix-badge {
+  margin-bottom: 4px;
+}
+.matrix-col-head .matrix-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 16px;
+}
+.matrix-row-head .matrix-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.matrix-row-actions {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+.matrix-row-actions button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font:
+    600 9px/1 Consolas,
+    monospace;
+  border: 1px solid #353535;
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--soft);
+}
+.matrix-row-actions button:hover {
+  color: var(--ink);
+  border-color: #555;
+}
+.matrix-row-actions .mute[aria-pressed="true"] {
+  background: #472828;
+  border-color: #8a4949;
+  color: #ffb9b7;
+}
+.matrix-row-actions .solo[aria-pressed="true"] {
+  background: #3d351d;
+  border-color: #a88a3a;
+  color: #ffe294;
+}
+.matrix-cell-wrap {
+  width: 108px;
+  height: 44px;
+  background: var(--canvas);
+}
+.matrix-cell {
+  width: 100%;
+  height: 100%;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: var(--canvas);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.matrix-cell:hover {
+  background: #1b1b1b;
+  border-color: #4a4a4a;
+}
+.matrix-cell.matrix-active {
+  background: #242424;
+  border-color: #4f4f4f;
+  color: var(--ink);
+}
+.matrix-cell.matrix-active:hover {
+  background: #2c2c2c;
+  border-color: #ffffff;
+}
+.matrix-cell.matrix-active[data-muted="true"] {
+  background: #181818;
+  border-color: #363636;
+  color: var(--soft);
+}
+.matrix-cell.matrix-blocked {
+  cursor: not-allowed;
+  background: repeating-linear-gradient(
+    -45deg,
+    #141414,
+    #141414 5px,
+    #1b1b1b 5px,
+    #1b1b1b 6px
+  );
+}
+.matrix-cell.matrix-blocked:hover {
+  border-color: transparent;
+}
+.matrix-db {
+  font:
+    600 11px/1 Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+.matrix-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font:
+    500 9px/1 Consolas,
+    monospace;
+  color: var(--soft);
+}
+.matrix-muted {
+  color: #ffb9b7;
+  font-weight: 700;
 }

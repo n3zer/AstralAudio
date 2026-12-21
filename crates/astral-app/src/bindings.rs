@@ -6,6 +6,7 @@ use std::{fs, path::Path, sync::Arc};
 pub enum BindingTarget {
     ChannelMute(usize),
     ChannelSolo(usize),
+    ChannelFxBypass(usize),
     ChannelFader(usize),
     ChannelPan(usize),
     SendMute(usize, usize),

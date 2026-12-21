@@ -507,3 +507,71 @@ fn output_only_empty_graph_processes_silence() -> TestResult {
     assert_eq!(r, &[0.0; 4]);
     Ok(())
 }
+
+#[test]
+fn fx_bypass_skips_chain_and_preserves_slot_bypass() -> TestResult {
+    struct Scale(f32, Arc<AtomicU32>);
+    impl AudioPlugin for Scale {
+        fn prepare(&mut self, _: u32, _: usize) {}
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            self.1.fetch_add(1, Relaxed);
+            for s in left.iter_mut().chain(right) {
+                *s *= self.0;
+            }
+        }
+        fn latency_samples(&self) -> usize {
+            0
+        }
+        fn reset(&mut self) {}
+    }
+
+    let calls_a = Arc::new(AtomicU32::new(0));
+    let calls_b = Arc::new(AtomicU32::new(0));
+    let slot_a = FxSlot::from_boxed(Box::new(Scale(2.0, Arc::clone(&calls_a))));
+    let slot_b = FxSlot::from_boxed(Box::new(Scale(5.0, Arc::clone(&calls_b))));
+    let ctrl_a = Arc::clone(&slot_a.controls);
+    let ctrl_b = Arc::clone(&slot_b.controls);
+    ctrl_b.set_bypass(true);
+
+    let (mut ui, mut graph) = MixerGraph::new(
+        vec![FxChain::new(vec![slot_a, slot_b], 48000, 4)?],
+        vec![FxChain::new(vec![], 48000, 4)?],
+    )?;
+    ui.set_safety_limiter(false);
+    ui.route(vec![Route::new(0, 0)])?;
+    assert!(!ui.strips[0].is_fx_bypassed());
+
+    // Normal: slot_a doubles the signal; slot_b is individually bypassed.
+    let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    l.fill(0.25);
+    r.fill(-0.25);
+    graph.process(4)?;
+    assert_eq!(graph.output(0), Some((&[0.5; 4][..], &[-0.5; 4][..])));
+    assert_eq!(calls_a.load(Relaxed), 1);
+    assert_eq!(calls_b.load(Relaxed), 0);
+
+    // Master FX bypass skips the whole insert chain cleanly (dry passthrough).
+    ui.strips[0].set_fx_bypass(true);
+    assert!(ui.strips[0].is_fx_bypassed());
+    let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    l.fill(0.25);
+    r.fill(-0.25);
+    graph.process(4)?;
+    assert_eq!(graph.output(0), Some((&[0.25; 4][..], &[-0.25; 4][..])));
+    assert_eq!(calls_a.load(Relaxed), 1);
+    assert_eq!(calls_b.load(Relaxed), 0);
+
+    // Re-enabling master FX preserves both slots' individual bypass states.
+    ui.strips[0].set_fx_bypass(false);
+    let (l, r) = graph.input(0).ok_or(ChainError::InvalidConfig)?;
+    l.fill(0.25);
+    r.fill(-0.25);
+    graph.process(4)?;
+    assert_eq!(graph.output(0), Some((&[0.5; 4][..], &[-0.5; 4][..])));
+    assert_eq!(calls_a.load(Relaxed), 2);
+    assert_eq!(calls_b.load(Relaxed), 0);
+    // Individual flags remain untouched.
+    assert!(!ctrl_a.bypass.load(Relaxed));
+    assert!(ctrl_b.bypass.load(Relaxed));
+    Ok(())
+}

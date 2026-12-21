@@ -23,6 +23,7 @@ export type ColorSwatch = {
 export type MenuItem =
   | { kind: "item"; label: string; hint?: string; action: () => void }
   | { kind: "divider" }
+  | { kind: "submenu"; label: string; items: MenuItem[] }
   | {
       kind: "swatches";
       label: string;
@@ -84,6 +85,10 @@ export function openMenu(x: number, y: number, items: MenuItem[]) {
 
 export function closeMenu() {
   if (current !== null) emit(null);
+}
+
+export function hasOpenMenu(): boolean {
+  return current !== null;
 }
 
 /**
@@ -158,7 +163,17 @@ export function controlMenuProps(
 export function ContextMenu() {
   const menu = useSyncExternalStore(subscribe, () => current);
   const ref = useRef<HTMLDivElement>(null);
+  const subRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: 0,
+    top: 0,
+  });
+  const [openSub, setOpenSub] = useState<{
+    idx: number;
+    anchor: DOMRect;
+    items: MenuItem[];
+  } | null>(null);
+  const [subPos, setSubPos] = useState<{ left: number; top: number }>({
     left: 0,
     top: 0,
   });
@@ -174,6 +189,7 @@ export function ContextMenu() {
   }, []);
 
   useLayoutEffect(() => {
+    setOpenSub(null);
     if (!menu || !ref.current) return;
     const rect = ref.current.getBoundingClientRect();
     const pad = 4;
@@ -193,13 +209,32 @@ export function ContextMenu() {
     first?.focus();
   }, [menu]);
 
+  useLayoutEffect(() => {
+    if (!openSub || !subRef.current) return;
+    const rect = subRef.current.getBoundingClientRect();
+    const pad = 4;
+    const rightSpace = window.innerWidth - openSub.anchor.right - pad;
+    const left =
+      rightSpace >= rect.width
+        ? openSub.anchor.right - 1
+        : Math.max(pad, openSub.anchor.left - rect.width + 1);
+    const top = Math.max(
+      pad,
+      Math.min(openSub.anchor.top - 4, window.innerHeight - rect.height - pad),
+    );
+    setSubPos({ left, top });
+  }, [openSub]);
+
   useEffect(() => {
     if (!menu) return;
     const onPointerDown = (e: PointerEvent) => {
       if (
-        ref.current &&
-        e.target instanceof Node &&
-        ref.current.contains(e.target)
+        (ref.current &&
+          e.target instanceof Node &&
+          ref.current.contains(e.target)) ||
+        (subRef.current &&
+          e.target instanceof Node &&
+          subRef.current.contains(e.target))
       ) {
         return;
       }
@@ -295,11 +330,50 @@ export function ContextMenu() {
             </div>
           );
         }
+        if (item.kind === "submenu") {
+          return (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={openSub?.idx === idx}
+              onMouseEnter={(e) =>
+                setOpenSub({
+                  idx,
+                  anchor: e.currentTarget.getBoundingClientRect(),
+                  items: item.items,
+                })
+              }
+              onClick={(e) =>
+                setOpenSub({
+                  idx,
+                  anchor: e.currentTarget.getBoundingClientRect(),
+                  items: item.items,
+                })
+              }
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  setOpenSub({
+                    idx,
+                    anchor: e.currentTarget.getBoundingClientRect(),
+                    items: item.items,
+                  });
+                }
+              }}
+            >
+              <span>{item.label}</span>
+              <kbd>›</kbd>
+            </button>
+          );
+        }
         return (
           <button
             key={item.label}
             type="button"
             role="menuitem"
+            onMouseEnter={() => setOpenSub(null)}
             onClick={() => {
               closeMenu();
               item.action();
@@ -310,6 +384,32 @@ export function ContextMenu() {
           </button>
         );
       })}
+      {openSub && (
+        <div
+          ref={subRef}
+          className="ctx-menu ctx-submenu"
+          role="menu"
+          style={{ left: subPos.left, top: subPos.top }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {openSub.items.map((sub, subIdx) =>
+            sub.kind === "item" ? (
+              <button
+                key={sub.label + "-" + subIdx}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeMenu();
+                  sub.action();
+                }}
+              >
+                <span className="truncate">{sub.label}</span>
+                {sub.hint && <kbd>{sub.hint}</kbd>}
+              </button>
+            ) : null,
+          )}
+        </div>
+      )}
     </div>,
     document.body,
   );

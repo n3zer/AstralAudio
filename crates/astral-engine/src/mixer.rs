@@ -103,6 +103,7 @@ pub struct NodeControl {
     pub fader: Arc<Fader>,
     mode: Arc<AtomicU8>,
     solo: Arc<AtomicBool>,
+    fx_bypass: Arc<AtomicBool>,
     pan: Arc<AtomicU32>,
     meter: Arc<Meter>,
 }
@@ -131,6 +132,14 @@ impl NodeControl {
 
     pub fn is_solo(&self) -> bool {
         self.solo.load(Relaxed)
+    }
+
+    pub fn set_fx_bypass(&self, bypassed: bool) {
+        self.fx_bypass.store(bypassed, Relaxed);
+    }
+
+    pub fn is_fx_bypassed(&self) -> bool {
+        self.fx_bypass.load(Relaxed)
     }
 
     pub fn set_pan(&self, pan: f32) {
@@ -178,6 +187,7 @@ pub struct ChannelStrip {
     fader: Arc<Fader>,
     mode: Arc<AtomicU8>,
     solo: Arc<AtomicBool>,
+    fx_bypass: Arc<AtomicBool>,
     pan: Arc<AtomicU32>,
     meter: Arc<Meter>,
     seeded: bool,
@@ -454,6 +464,7 @@ impl MixerGraph {
                     let fader = Arc::new(Fader::default());
                     let mode = Arc::new(AtomicU8::new(ChannelMode::Stereo as u8));
                     let solo = Arc::new(AtomicBool::new(false));
+                    let fx_bypass = Arc::new(AtomicBool::new(false));
                     let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
                     let meter = Arc::new(Meter::default());
                     nodes.push(Node {
@@ -462,6 +473,7 @@ impl MixerGraph {
                         fader: Arc::clone(&fader),
                         mode: Arc::clone(&mode),
                         solo: Arc::clone(&solo),
+                        fx_bypass: Arc::clone(&fx_bypass),
                         pan: Arc::clone(&pan),
                         meter: Arc::clone(&meter),
                         seeded: false,
@@ -479,6 +491,7 @@ impl MixerGraph {
                         fader,
                         mode,
                         solo,
+                        fx_bypass,
                         pan,
                         meter,
                     })

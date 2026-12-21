@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Headphones,
   GripVertical,
+  LayoutGrid,
   PanelLeft,
   Plus,
   Save,
@@ -49,9 +50,11 @@ import { Drags, Handle } from "./drag";
 import {
   ContextMenu,
   bindingMenuItems,
+  hasOpenMenu,
   isEditableTarget,
   openMenu,
 } from "./menu";
+import { RoutingMatrix } from "./matrix";
 import { Strip } from "./strip";
 import "./style.css";
 
@@ -628,7 +631,21 @@ function App() {
   const { data, error, message } = useMixer();
   const [prefs, settings] = useState(false);
   const [open, browser] = useState(true);
+  const [showMatrix, setShowMatrix] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("plugins");
+  const { learning } = useBindings();
+  useEffect(() => {
+    if (!showMatrix) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (prefs || learning || hasOpenMenu() || isEditableTarget(e.target)) {
+        return;
+      }
+      setShowMatrix(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showMatrix, prefs, learning]);
   const [scenes, setScenes] = useState<string[]>([]);
   const [focusSaveNonce, setFocusSaveNonce] = useState(0);
   const [notice, showNotice] = useState("");
@@ -673,6 +690,14 @@ function App() {
         <button aria-pressed={open} onClick={() => browser(!open)}>
           <PanelLeft />
           Plugins
+        </button>
+        <button
+          aria-pressed={showMatrix}
+          title="Toggle Routing Matrix (Esc to return to mixer)"
+          onClick={() => setShowMatrix((v) => !v)}
+        >
+          <LayoutGrid />
+          Matrix
         </button>
         <span className="divider" />
         <button
@@ -754,9 +779,10 @@ function App() {
         )}
         <main
           className="workspace"
-          aria-label="Mixer workspace"
+          data-matrix={showMatrix || undefined}
+          aria-label={showMatrix ? "Routing matrix" : "Mixer workspace"}
           onContextMenu={(e) => {
-            if (isEditableTarget(e.target)) return;
+            if (showMatrix || isEditableTarget(e.target)) return;
             e.preventDefault();
             e.stopPropagation();
             openMenu(e.clientX, e.clientY, [
@@ -794,39 +820,49 @@ function App() {
             ]);
           }}
         >
-          <div className="zone zone-main" role="region" aria-label="Channels">
-            {data.channels.map(
-              (c, i) =>
-                !c.pinned_right && (
-                  <Strip
-                    i={i}
-                    key={c.id}
-                    channels={data.channels}
-                    online={!!data.rate}
-                    onSaveScene={requestSaveScene}
-                  />
-                ),
-            )}
-          </div>
-          {data.channels.some((c) => c.pinned_right) && (
-            <div
-              className="zone zone-pinned"
-              role="region"
-              aria-label="Pinned channels"
-            >
-              {data.channels.map(
-                (c, i) =>
-                  c.pinned_right && (
-                    <Strip
-                      i={i}
-                      key={c.id}
-                      channels={data.channels}
-                      online={!!data.rate}
-                      onSaveScene={requestSaveScene}
-                    />
-                  ),
+          {showMatrix ? (
+            <RoutingMatrix channels={data.channels} />
+          ) : (
+            <>
+              <div
+                className="zone zone-main"
+                role="region"
+                aria-label="Channels"
+              >
+                {data.channels.map(
+                  (c, i) =>
+                    !c.pinned_right && (
+                      <Strip
+                        i={i}
+                        key={c.id}
+                        channels={data.channels}
+                        online={!!data.rate}
+                        onSaveScene={requestSaveScene}
+                      />
+                    ),
+                )}
+              </div>
+              {data.channels.some((c) => c.pinned_right) && (
+                <div
+                  className="zone zone-pinned"
+                  role="region"
+                  aria-label="Pinned channels"
+                >
+                  {data.channels.map(
+                    (c, i) =>
+                      c.pinned_right && (
+                        <Strip
+                          i={i}
+                          key={c.id}
+                          channels={data.channels}
+                          online={!!data.rate}
+                          onSaveScene={requestSaveScene}
+                        />
+                      ),
+                  )}
+                </div>
               )}
-            </div>
+            </>
           )}
         </main>
       </div>
