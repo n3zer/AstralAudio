@@ -1,13 +1,27 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Cable, Mic, GripVertical, Pin, Power, Route, Save, X } from "./icons";
+import {
+  AudioLines,
+  Cable,
+  Headphones,
+  Mic,
+  GripVertical,
+  Pin,
+  Power,
+  RefreshCw,
+  Route,
+  Save,
+  X,
+} from "./icons";
 import {
   act,
+  actWithError,
   cableStatus,
   adjust,
   copyInsert,
   duplicateInsert,
   edit,
   file,
+  listAppAudioSessions,
   listInputDevices,
   listOutputDevices,
   mix,
@@ -20,6 +34,7 @@ import {
   setPan,
   setSolo,
   useMixer,
+  type AppAudioSession,
   type Channel,
   type InputDeviceInfo,
   type Level,
@@ -222,6 +237,355 @@ function DeviceSelect({ c, i }: Props) {
         )}
       </select>
     </label>
+  );
+}
+
+function InputSourcePicker({
+  c,
+  i,
+  channels,
+  renameNonce,
+  onError,
+}: Props & {
+  channels: Channel[];
+  renameNonce: number;
+  onError: (msg: string) => void;
+}) {
+  const [renaming, setRenaming] = useState(false);
+  const [devices, setDevices] = useState<InputDeviceInfo[]>([]);
+  const [apps, setApps] = useState<AppAudioSession[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refreshDevices = () => {
+    void listInputDevices()
+      .then(setDevices)
+      .catch(() => {});
+  };
+  const refreshApps = () => {
+    setRefreshing(true);
+    void listAppAudioSessions()
+      .then(setApps)
+      .catch((e) => onError(String(e)))
+      .finally(() => setRefreshing(false));
+  };
+  const refreshAll = () => {
+    refreshDevices();
+    refreshApps();
+  };
+  useEffect(refreshAll, []);
+  useEffect(() => {
+    if (renameNonce > 0) setRenaming(true);
+  }, [renameNonce]);
+
+  const d = c.device;
+  const app = c.app_source;
+  const manualActive = !app && assigned(c);
+  const name = d.virtual_device_name || c.name;
+  const slots = cableSlots(channels, c);
+  const others = devices.filter((dev) => !astralCable(dev.name));
+  const defaultDevice = devices.find((dev) => dev.is_default);
+  const defaultNumber = defaultDevice && astralCable(defaultDevice.name);
+  const offlineHw =
+    !!c.input_device &&
+    c.input_device !== DEFAULT_INPUT_VALUE &&
+    !devices.some((dev) => dev.id === c.input_device);
+
+  const selectedValue = app
+    ? "app:" + app.pid
+    : manualActive && d.virtual_cable_id != null
+      ? "cable:" + d.virtual_cable_id
+      : c.input_device === ""
+        ? ""
+        : c.input_device
+          ? "hw:" + c.input_device
+          : DEFAULT_INPUT_VALUE;
+
+  const missing =
+    !app &&
+    !manualActive &&
+    (offlineHw || c.input_missing);
+
+  const appInList = app ? apps.some((a) => a.pid === app.pid) : true;
+  const appOwner = (pid: number) =>
+    channels.find((ch) => ch.id !== c.id && ch.app_source?.pid === pid);
+
+  const runAction = (action: Parameters<typeof actWithError>[0]) => {
+    onError("");
+    void actWithError(action).catch((e) => onError(String(e)));
+  };
+
+  const openCableMenu = async (x: number, y: number) => {
+    if (app) {
+      openMenu(x, y, [
+        {
+          kind: "item",
+          label: "Refresh Apps",
+          action: refreshApps,
+        },
+        {
+          kind: "item",
+          label: "Clear App Source",
+          action: () => runAction({ AppSource: [i, null] }),
+        },
+      ]);
+      return;
+    }
+    const status = await cableStatus().catch(() => undefined);
+    openMenu(x, y, [
+      ...slots.map(({ index, label, taken, status: ownership }) => ({
+        kind: "item" as const,
+        label,
+        hint:
+          ownership +
+          " · " +
+          (!status?.[index]
+            ? "Slot unknown"
+            : status[index].enabled
+              ? "Slot enabled"
+              : "Slot disabled"),
+        disabled: taken,
+        action: () =>
+          runAction({
+            Device: [
+              i,
+              { ...d, virtual_cable_id: index, expose_as_virtual_device: true },
+            ],
+          }),
+      })),
+      { kind: "divider" },
+      ...(d.virtual_cable_id != null
+        ? [
+            {
+              kind: "item" as const,
+              label: manualActive
+                ? "Turn off Playback In"
+                : "Enable Playback In on Cable " + (d.virtual_cable_id + 1),
+              disabled: slots[d.virtual_cable_id]?.taken,
+              action: () =>
+                runAction({
+                  Device: [i, { ...d, expose_as_virtual_device: !manualActive }],
+                }),
+            },
+            {
+              kind: "item" as const,
+              label: "Rename cable alias...",
+              action: () => setRenaming(true),
+            },
+          ]
+        : []),
+    ]);
+  };
+
+  const summary =
+    manualActive && d.virtual_cable_id != null
+      ? "Playback In: Cable " +
+        (d.virtual_cable_id + 1) +
+        (d.virtual_device_name ? " (" + name + ")" : "")
+      : "Playback In: Off";
+
+  if (renaming && !app) {
+    return (
+      <div className="device device-rename">
+        <Inline
+          label="Cable alias"
+          value={name}
+          editing
+          onDone={() => setRenaming(false)}
+          save={(v) => act({ Device: [i, { ...d, virtual_device_name: v }] })}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="device-row source-row">
+        <label className="source-label" htmlFor={"source-" + c.id}>
+          Source
+        </label>
+        <select
+          id={"source-" + c.id}
+          className="input-select"
+          aria-label={c.name + " source"}
+          data-missing={missing || undefined}
+          title={
+            app
+              ? app.name +
+                " · auto-assigned Cable " +
+                (app.cable_id + 1) +
+                " (some apps may need a restart to switch playback device)"
+              : missing
+                ? (c.input_device ?? "") + " (unavailable — silent)"
+                : "Choose an active app, hardware input, or manual cable. Some apps may need a restart to switch playback device."
+          }
+          value={selectedValue}
+          onFocus={refreshAll}
+          onPointerDown={refreshAll}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val.startsWith("app:")) {
+              const pid = Number(val.slice(4));
+              const found =
+                apps.find((a) => a.pid === pid) ??
+                (app && app.pid === pid ? app : undefined);
+              if (found) {
+                runAction({
+                  AppSource: [
+                    i,
+                    {
+                      pid: found.pid,
+                      name: found.name,
+                      exe_path: found.exe_path,
+                    },
+                  ],
+                });
+              }
+              return;
+            }
+            if (val.startsWith("cable:")) {
+              const index = Number(val.slice(6));
+              runAction({
+                Device: [
+                  i,
+                  {
+                    ...d,
+                    virtual_cable_id: index,
+                    expose_as_virtual_device: true,
+                  },
+                ],
+              });
+              return;
+            }
+            if (
+              val === DEFAULT_INPUT_VALUE ||
+              val === "" ||
+              val.startsWith("hw:")
+            ) {
+              const deviceId =
+                val === DEFAULT_INPUT_VALUE
+                  ? null
+                  : val === ""
+                    ? ""
+                    : val.slice(3);
+              onError("");
+              void (async () => {
+                if (manualActive) {
+                  await actWithError({
+                    Device: [i, { ...d, expose_as_virtual_device: false }],
+                  });
+                }
+                await actWithError({ InputDevice: [i, deviceId] });
+              })().catch((err) => onError(String(err)));
+            }
+          }}
+        >
+          <option value={DEFAULT_INPUT_VALUE}>
+            {defaultNumber
+              ? "Cable " + defaultNumber + " (Default)"
+              : defaultDevice
+                ? "Default · " + defaultDevice.name
+                : "System Default"}
+          </option>
+          <option value="">None</option>
+          <optgroup label="Apps (auto cable)">
+            {app && !appInList && (
+              <option value={"app:" + app.pid}>
+                {app.name} (Inactive · C{app.cable_id + 1})
+              </option>
+            )}
+            {apps.map((entry) => {
+              const owner = appOwner(entry.pid);
+              return (
+                <option
+                  key={entry.pid}
+                  value={"app:" + entry.pid}
+                  disabled={!!owner}
+                >
+                  {entry.name}
+                  {owner
+                    ? " (in use by " + owner.name + ")"
+                    : app && app.pid === entry.pid
+                      ? " · auto C" + (app.cable_id + 1)
+                      : ""}
+                </option>
+              );
+            })}
+            {!apps.length && !app && (
+              <option disabled value="__no_apps__">
+                No active audio apps
+              </option>
+            )}
+          </optgroup>
+          <optgroup label="Hardware Inputs">
+            {offlineHw && (
+              <option value={"hw:" + c.input_device}>
+                {c.input_device} (Offline)
+              </option>
+            )}
+            {others.map((dev) => (
+              <option key={dev.id} value={"hw:" + dev.id}>
+                {dev.name}
+                {dev.is_default ? " (Default)" : ""}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Manual Cables (C1–C8)">
+            {slots.map(({ index, label, taken, status }) => (
+              <option
+                key={index}
+                value={"cable:" + index}
+                disabled={taken}
+              >
+                {label}
+                {taken ? " (" + status + ")" : ""}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+        <button
+          type="button"
+          className="source-refresh"
+          aria-label={"Refresh active audio apps for " + c.name}
+          title="Refresh active audio apps"
+          data-busy={refreshing || undefined}
+          onClick={refreshAll}
+        >
+          <RefreshCw />
+        </button>
+      </div>
+      <button
+        type="button"
+        className={app ? "cable-btn app-source-btn" : "cable-btn"}
+        aria-pressed={!!app || manualActive}
+        aria-haspopup="menu"
+        aria-label={
+          app
+            ? c.name + " app source " + app.name + " auto C" + (app.cable_id + 1)
+            : c.name + " " + summary
+        }
+        title={
+          app
+            ? app.name +
+              " — auto-assigned Cable " +
+              (app.cable_id + 1) +
+              ". Some apps may need a restart to switch playback device."
+            : summary + " — replaces Windows input"
+        }
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          void openCableMenu(rect.left, rect.bottom);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void openCableMenu(e.clientX, e.clientY);
+        }}
+      >
+        {app ? <AudioLines /> : <Cable />}
+        <span className="truncate">{app ? app.name : summary}</span>
+        {app && <small className="auto-tag">auto · C{app.cable_id + 1}</small>}
+      </button>
+    </>
   );
 }
 
@@ -967,6 +1331,12 @@ export function Strip({
   const dropSide = useDropSide(i);
   const [renameNonce, setRenameNonce] = useState(0);
   const [cableRenameNonce, setCableRenameNonce] = useState(0);
+  const [sourceError, setSourceError] = useState("");
+  useEffect(() => {
+    if (!sourceError) return;
+    const timer = window.setTimeout(() => setSourceError(""), 9000);
+    return () => window.clearTimeout(timer);
+  }, [sourceError]);
   const deletable =
     c.role === "Group" || channels.filter((x) => x.role === c.role).length > 1;
   const openStripMenu = (e: React.MouseEvent) => {
@@ -1012,15 +1382,28 @@ export function Strip({
         label: c.pinned_right ? "Unpin from Right" : "Pin to Right",
         action: () => void act({ Pin: [i, !c.pinned_right] }),
       },
-      ...(c.device.virtual_cable_id != null && c.device.expose_as_virtual_device
+      ...(c.app_source
         ? [
             {
               kind: "item" as const,
-              label: "Rename cable alias…",
-              action: () => setCableRenameNonce((n) => n + 1),
+              label: "Clear App Source",
+              action: () => {
+                setSourceError("");
+                void actWithError({ AppSource: [i, null] }).catch((err) =>
+                  setSourceError(String(err)),
+                );
+              },
             },
           ]
-        : []),
+        : c.device.virtual_cable_id != null && c.device.expose_as_virtual_device
+          ? [
+              {
+                kind: "item" as const,
+                label: "Rename cable alias…",
+                action: () => setCableRenameNonce((n) => n + 1),
+              },
+            ]
+          : []),
       ...(copiedInsert
         ? [
             { kind: "divider" as const },
@@ -1111,10 +1494,58 @@ export function Strip({
               save={(name) => act({ Rename: [i, name] })}
             />
           </div>
-          <CableControls c={c} i={i} channels={channels} renameNonce={cableRenameNonce} />
+          {c.role === "Input" ? (
+            <InputSourcePicker
+              c={c}
+              i={i}
+              channels={channels}
+              renameNonce={cableRenameNonce}
+              onError={setSourceError}
+            />
+          ) : (
+            <CableControls
+              c={c}
+              i={i}
+              channels={channels}
+              renameNonce={cableRenameNonce}
+            />
+          )}
         </div>
       </header>
       <div className="routing">
+        {sourceError && (
+          <div className="source-error warn" role="alert" title={sourceError}>
+            <span className="truncate flex-1">{sourceError}</span>
+            <button
+              type="button"
+              className="source-error-close"
+              aria-label="Dismiss error"
+              onClick={() => setSourceError("")}
+            >
+              <X />
+            </button>
+          </div>
+        )}
+        {c.app_source && (
+          <small className="source-note">
+            Some apps may need a restart to switch device.
+          </small>
+        )}
+        {c.role === "Output" && (
+          <button
+            type="button"
+            className="follow-monitor-btn"
+            aria-pressed={c.follow_monitor}
+            aria-label={c.name + " follow monitor"}
+            title="When enabled, this physical output is muted by the global Monitor toggle. Disable for independent headphone/speaker outputs."
+            onClick={() =>
+              void act({ OutputFollowMonitor: [i, !c.follow_monitor] })
+            }
+          >
+            <Headphones />
+            <span>{c.follow_monitor ? "Follow Monitor" : "Independent"}</span>
+          </button>
+        )}
         <Rack i={i} c={c} channels={channels} copiedInsert={copiedInsert} />
         <div className="row section-title sends justify-between">
           <h3>Sends · {c.sends.length}</h3>

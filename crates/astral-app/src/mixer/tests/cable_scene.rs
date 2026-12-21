@@ -42,7 +42,7 @@ fn live_three_cables() -> Result {
     for i in 0..6 {
         c.apply(Action::Device(i, Device::default()))?;
     }
-    c.apply(Action::Monitor)?;
+    c.apply(Action::Engine(true))?;
     c.apply(Action::Device(
         0,
         Device {
@@ -52,7 +52,7 @@ fn live_three_cables() -> Result {
         },
     ))?;
     assert_eq!(c.snapshot()["rate"], 48000);
-    c.apply(Action::Monitor)?;
+    c.apply(Action::Engine(false))?;
     let before = v2::probe()?;
     c = loaded()?;
     println!(
@@ -62,7 +62,7 @@ fn live_three_cables() -> Result {
             .default_output_device()
             .and_then(|d| d.default_output_config().ok())
     );
-    c.apply(Action::Monitor)?;
+    c.apply(Action::Engine(true))?;
     let host = cpal::default_host();
     let mut streams = Vec::new();
     let mut recordings = Vec::new();
@@ -212,7 +212,7 @@ fn live_three_cables() -> Result {
         gate.store(false, Ordering::Relaxed);
     }
     drop(streams);
-    c.apply(Action::Monitor)?;
+    c.apply(Action::Engine(false))?;
     assert_eq!(v2::probe()?.owner_pid, 0);
     Ok(())
 }

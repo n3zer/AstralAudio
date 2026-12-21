@@ -15,6 +15,7 @@ export interface Device {
   virtual_cable_id: number | null;
   expose_as_virtual_device: boolean;
   virtual_device_name: string | null;
+  follow_monitor?: boolean;
 }
 export interface Level {
   gain: number;
@@ -63,6 +64,25 @@ export interface InputDeviceInfo {
   channels: number | null;
 }
 export type OutputDeviceInfo = InputDeviceInfo;
+export interface AppAudioSession {
+  pid: number;
+  name: string;
+  exe_path: string | null;
+  persisted_endpoint_id: string | null;
+}
+export interface AppBinding {
+  pid: number;
+  name: string;
+  exe_path: string | null;
+  cable_id: number;
+}
+export interface AppSelection {
+  pid: number;
+  name: string;
+  exe_path: string | null;
+}
+export const listAppAudioSessions = () =>
+  invoke<AppAudioSession[]>("list_app_audio_sessions");
 export interface Channel extends Level {
   id: number;
   role: "Input" | "Group" | "Output";
@@ -76,8 +96,10 @@ export interface Channel extends Level {
   input_missing: boolean;
   output_device: string | null;
   output_missing: boolean;
+  follow_monitor: boolean;
   color: string | null;
   device: Device;
+  app_source: AppBinding | null;
   slots: {
     name: string;
     format: string;
@@ -102,6 +124,10 @@ export interface Snapshot {
   paths: string[];
   defaults: string[];
   rate: number | null;
+  engine_running: boolean;
+  engine_error: string | null;
+  monitor_enabled: boolean;
+  start_engine_on_launch: boolean;
   latency: LatencyInfo | null;
   start_with_windows: boolean;
   safety_limiter: boolean;
@@ -116,6 +142,8 @@ export type Drag =
   | { Slot: [number, number] };
 type Action =
   | "Monitor"
+  | { Engine: boolean }
+  | { StartEngineOnLaunch: boolean }
   | "AddInput"
   | "AddBus"
   | "AddOutput"
@@ -127,6 +155,9 @@ type Action =
   | { Rename: [number, string] }
   | { Pin: [number, boolean] }
   | { Device: [number, Device] }
+  | { AppSource: [number, AppSelection | null] }
+  | { InputDevice: [number, string | null] }
+  | { OutputFollowMonitor: [number, boolean] }
   | { Scan: string[] }
   | { SafetyLimiter: boolean }
   | { Save: [string, number | null] }
@@ -168,6 +199,13 @@ export async function act(action: Action, message = "") {
     fail(e);
   }
   await hydrate().catch(fail);
+}
+export async function actWithError(action: Action) {
+  try {
+    await invoke("change", { action });
+  } finally {
+    await hydrate().catch(() => {});
+  }
 }
 export async function edit(i: number, j: number) {
   try {

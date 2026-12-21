@@ -460,7 +460,8 @@ function CableMonitor({ summary, error }: CableMonitorState) {
       <h3>Virtual cables</h3>
       <p>
         Choose Playback In on an input, send it to a bus or output, and choose
-        Virtual Mic on the destination. Turn on Monitor to run the cables.
+        Virtual Mic on the destination. Cables run whenever the audio engine is
+        active, even with Monitor off.
       </p>
       {error ? (
         <p>{error}</p>
@@ -557,7 +558,38 @@ function Settings({
           <small>Starts minimized in the system tray</small>
         </span>
       </label>
+      <label className="setting-toggle mt-2">
+        <input
+          type="checkbox"
+          checked={data.start_engine_on_launch}
+          onChange={(e) =>
+            void act({ StartEngineOnLaunch: e.target.checked })
+          }
+        />
+        <span>
+          Start engine on launch
+          <small>Keeps routing and virtual cables active automatically</small>
+        </span>
+      </label>
       <h3>Audio</h3>
+      <div className="setting-toggle justify-between mb-2">
+        <span>
+          Audio engine · {data.engine_running ? "Active" : "Stopped"}
+          <small>
+            {data.engine_running
+              ? data.rate
+                ? data.rate + " Hz · Virtual cables active"
+                : "Virtual cables active"
+              : data.engine_error || "Stopped"}
+          </small>
+        </span>
+        <button
+          type="button"
+          onClick={() => void act({ Engine: !data.engine_running })}
+        >
+          {data.engine_running ? "Stop Engine" : "Start Engine"}
+        </button>
+      </div>
       <label className="setting-toggle">
         <input
           type="checkbox"
@@ -706,7 +738,7 @@ function LatencyReadout({
 }) {
   if (!latency || latency.sample_rate <= 0) {
     return (
-      <span className="latency" title="Monitoring offline">
+      <span className="latency" title="Audio engine stopped">
         —
       </span>
     );
@@ -741,7 +773,7 @@ function LatencyReadout({
 function App() {
   const { data, error, message } = useMixer();
   const [prefs, settings] = useState(false);
-  const cables = useCableMonitor(prefs || !!data?.rate);
+  const cables = useCableMonitor(prefs || !!data?.engine_running);
   const [open, browser] = useState(true);
   const [showMatrix, setShowMatrix] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("plugins");
@@ -792,6 +824,7 @@ function App() {
         {error || "Opening mixer…"}
       </div>
     );
+  const hasCables = data.channels.some(assigned);
   return (
     <Drags>
       <nav>
@@ -858,7 +891,12 @@ function App() {
         <span className="divider" />
         <button
           className="monitor"
-          aria-pressed={!!data.rate}
+          aria-pressed={data.monitor_enabled}
+          title={
+            data.monitor_enabled
+              ? "Mute physical output (virtual cables keep running)"
+              : "Unmute physical output"
+          }
           onClick={() => act("Monitor")}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -866,7 +904,7 @@ function App() {
             openMenu(e.clientX, e.clientY, [
               {
                 kind: "item",
-                label: data.rate ? "Stop Monitor" : "Start Monitor",
+                label: data.monitor_enabled ? "Mute Monitor" : "Unmute Monitor",
                 action: () => void act("Monitor"),
               },
               ...bindingMenuItems("ToggleMonitor"),
@@ -948,7 +986,7 @@ function App() {
                         i={i}
                         key={c.id}
                         channels={data.channels}
-                        online={!!data.rate}
+                        online={data.engine_running}
                         onSaveScene={requestSaveScene}
                       />
                     ),
@@ -979,12 +1017,32 @@ function App() {
         </main>
       </div>
       <footer>
-        <span className="monitor-state" data-live={!!data.rate}>
-          {data.rate
-            ? "Monitoring · " + data.rate + " Hz"
-            : data.channels.some(assigned)
-              ? "Cables paused · Turn on Monitor"
-              : "Monitor off"}
+        <span
+          className="monitor-state"
+          data-live={data.engine_running}
+          title={
+            data.engine_running
+              ? "Audio engine running"
+              : data.engine_error || "Audio engine stopped"
+          }
+        >
+          {data.engine_running
+            ? (hasCables ? "Cables active" : "Engine active") +
+              (data.rate ? " · " + data.rate + " Hz" : "")
+            : data.engine_error
+              ? "Engine error"
+              : "Engine stopped"}
+        </span>
+        <span
+          className="monitor-state"
+          data-live={data.engine_running && data.monitor_enabled}
+          title={
+            data.monitor_enabled
+              ? "Physical output unmuted"
+              : "Physical output muted (virtual cables keep running)"
+          }
+        >
+          {data.monitor_enabled ? "Monitor on" : "Monitor off"}
         </span>
         <span
           className={error && notice ? "truncate warn flex-1" : "truncate flex-1"}
@@ -994,7 +1052,7 @@ function App() {
           {notice ||
             "Drag a grip to move · Double-click or Alt+Left-Click a fader to reset"}
         </span>
-        {!!data.rate && <XrunIndicator {...cables} />}
+        {data.engine_running && <XrunIndicator {...cables} />}
         <LatencyReadout latency={data.latency} />
         <span>{data.channels.length} channels</span>
       </footer>

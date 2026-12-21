@@ -8,6 +8,34 @@ use std::{
     ptr,
 };
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_windows_verbatim(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix(r"\\?\")?;
+    let bytes = rest.as_bytes();
+    let stripped = if matches!(bytes, [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]) {
+        rest.to_owned()
+    } else if bytes.len() > 4 && bytes[..4].eq_ignore_ascii_case(br"unc\") {
+        format!(r"\\{}", &rest[4..])
+    } else {
+        return None;
+    };
+    // Keep verbatim prefix for paths that may exceed legacy Windows MAX_PATH.
+    if stripped.encode_utf16().count() >= 260 {
+        return None;
+    }
+    Some(stripped)
+}
+
+pub(super) fn normalize_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(raw) = path.to_str()
+        && let Some(stripped) = strip_windows_verbatim(raw)
+    {
+        return PathBuf::from(stripped);
+    }
+    path
+}
+
 fn binary(path: &Path) -> Result<PathBuf> {
     if !path.is_dir() {
         return Ok(path.to_owned());
@@ -74,6 +102,7 @@ fn uid(mut id: TUID) -> String {
 
 impl Module {
     pub fn open(path: PathBuf) -> Result<Self> {
+        let path = normalize_path(path);
         // Only trusted VST3 modules may be opened. Symbols use the SDK ABI
         // and remain mapped until the last COM reference has been released.
         unsafe {
@@ -214,5 +243,43 @@ mod tests {
             super::uid(::vst3::uid(0x01234567, 0x89abcdef, 0x01234567, 0x89abcdef)),
             "0123456789ABCDEF0123456789ABCDEF"
         );
+    }
+    #[test]
+    fn strips_windows_verbatim_prefix_for_drive_and_unc_paths() {
+        assert_eq!(
+            super::strip_windows_verbatim(
+                r"\\?\C:\Program Files\Common Files\VST3\XLN Audio\Addictive Drums 2.vst3"
+            )
+            .as_deref(),
+            Some(r"C:\Program Files\Common Files\VST3\XLN Audio\Addictive Drums 2.vst3")
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(r"\\?\c:\Plugins\Test.vst3").as_deref(),
+            Some(r"c:\Plugins\Test.vst3")
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(r"\\?\UNC\server\share\VST3\Test.vst3").as_deref(),
+            Some(r"\\server\share\VST3\Test.vst3")
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(r"\\?\unc\server\share\VST3\Test.vst3").as_deref(),
+            Some(r"\\server\share\VST3\Test.vst3")
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\VST3\Test.vst3"
+            ),
+            None
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(r"C:\Program Files\Common Files\VST3\Test.vst3"),
+            None
+        );
+        assert_eq!(
+            super::strip_windows_verbatim(r"\\server\share\VST3\Test.vst3"),
+            None
+        );
+        let long = format!(r"\\?\C:\{}\Test.vst3", "a".repeat(260));
+        assert_eq!(super::strip_windows_verbatim(&long), None);
     }
 }

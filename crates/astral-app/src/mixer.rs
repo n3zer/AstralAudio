@@ -1,13 +1,13 @@
-use crate::{autostart, bindings::*, console::*, scenes};
+use crate::{app_pool::*, autostart, bindings::*, console::*, scenes};
 use astral_plugin_host::{
     PluginInfo,
     preset::*,
     scan::{Settings, default_paths, inspect, normalize},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -21,6 +21,41 @@ const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 const TRAY_ID: &str = "main";
 const SCENE_MENU_PREFIX: &str = "scene:";
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AppState {
+    #[serde(default = "default_true")]
+    monitor_enabled: bool,
+    #[serde(default = "default_true")]
+    start_engine_on_launch: bool,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            monitor_enabled: true,
+            start_engine_on_launch: true,
+        }
+    }
+}
+
+impl AppState {
+    fn load(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        write_atomic(path, &bytes)
+    }
+}
+
 struct Console {
     mixer_open: bool,
     session: SessionPreset,
@@ -31,6 +66,10 @@ struct Console {
     last_session_path: Option<PathBuf>,
     scenes_dir: Option<PathBuf>,
     settings_path: Option<PathBuf>,
+    app_state_path: Option<PathBuf>,
+    app_state: AppState,
+    app_pool: AppPool,
+    engine_error: Option<String>,
     bindings_path: Option<PathBuf>,
     bindings: BindingsStore,
     learning: Option<BindingTarget>,
@@ -57,6 +96,8 @@ enum Action {
     Disconnect(usize, usize),
     File(PathBuf, Option<usize>),
     Monitor,
+    Engine(bool),
+    StartEngineOnLaunch(bool),
     AddInput,
     AddBus,
     AddOutput,
@@ -65,8 +106,10 @@ enum Action {
     Pin(usize, bool),
     ChannelColor(usize, Option<String>),
     Device(usize, Device),
+    AppSource(usize, Option<AppSelection>),
     InputDevice(usize, Option<String>),
     OutputDevice(usize, Option<String>),
+    OutputFollowMonitor(usize, bool),
     Fader(usize, Option<usize>, f32, bool),
     Solo(usize, bool),
     ChannelFxBypass(usize, bool),
@@ -153,11 +196,43 @@ impl Console {
         }
     }
 
+    fn persist_app_state(&self) {
+        if let Some(path) = &self.app_state_path
+            && let Err(err) = self.app_state.save(path)
+        {
+            eprintln!("App state save failed ({}): {err}", path.display());
+        }
+    }
+
     fn list_scenes(&self) -> std::result::Result<Vec<String>, String> {
         let Some(dir) = &self.scenes_dir else {
             return Ok(Vec::new());
         };
         scenes::list_scenes(dir)
+    }
+
+    fn encode_session_without_auto_cables(&self) -> Result<Vec<u8>> {
+        let bytes = self.audio.encode_session(&self.session)?;
+        if self.app_pool.is_empty() {
+            return Ok(bytes);
+        }
+        let mut data: Value = serde_json::from_slice(&bytes)?;
+        if let Some(channels) = data["channels"].as_array_mut() {
+            for (ch, json_ch) in self.session.channels.iter().zip(channels.iter_mut()) {
+                if self.app_pool.get(ch.id).is_some() {
+                    json_ch["expose_as_virtual_device"] = false.into();
+                    json_ch["virtual_cable_id"] = Value::Null;
+                    json_ch["virtual_device_name"] = Value::Null;
+                }
+            }
+        }
+        Ok(serde_json::to_vec_pretty(&data)?)
+    }
+
+    fn release_all_apps(&mut self) {
+        for cid in self.app_pool.release_all(&mut WindowsEndpointRouter) {
+            self.audio.devices.remove(&cid);
+        }
     }
 
     fn save_scene(&mut self, name: &str) -> Result<String> {
@@ -168,7 +243,7 @@ impl Console {
             .scenes_dir
             .as_deref()
             .ok_or("Scenes directory unavailable")?;
-        let bytes = self.audio.encode_session(&self.session)?;
+        let bytes = self.encode_session_without_auto_cables()?;
         let clean = scenes::save_scene(dir, name, &bytes)?;
         self.settings.active_scene = Some(clean.clone());
         self.persist_settings();
@@ -200,6 +275,7 @@ impl Console {
         let (clean, path) = scenes::existing_scene_path(dir, name)?;
         self.audio
             .load(&mut self.session, None, &path, &self.index)?;
+        let _ = self.app_pool.release_all(&mut WindowsEndpointRouter);
         if self.audio.live.is_none() {
             self.audio.refresh_offline_missing(&self.session);
         }
@@ -331,7 +407,7 @@ impl Console {
             return None;
         }
         self.dirty_since = None;
-        match self.audio.encode_session(&self.session) {
+        match self.encode_session_without_auto_cables() {
             Ok(bytes) => Some((path.clone(), bytes)),
             Err(err) => {
                 eprintln!("Auto-save serialization failed: {err}");
@@ -370,9 +446,11 @@ impl Console {
                     "input_missing": self.audio.missing_inputs.contains(&c.id),
                     "output_device": c.output_device,
                     "output_missing": self.audio.missing_outputs.contains(&c.id),
+                    "follow_monitor": self.audio.follow_monitor(c.id),
                     "color": c.color,
                     "sends": c.sends, "slots": slots,
-                    "device": self.audio.devices.get(&c.id).cloned().unwrap_or_default()
+                    "device": self.audio.devices.get(&c.id).cloned().unwrap_or_default(),
+                    "app_source": self.app_pool.get(c.id)
                 })
             })
             .collect();
@@ -392,6 +470,10 @@ impl Console {
             "channels": channels, "plugins": plugins,
             "paths": self.settings.plugin_search_paths, "defaults": default_paths(),
             "rate": self.audio.live.as_ref().map(|l| l.sample_rate),
+            "engine_running": self.audio.live.is_some(),
+            "engine_error": self.audio.live.is_none().then_some(self.engine_error.as_deref()).flatten(),
+            "monitor_enabled": self.app_state.monitor_enabled,
+            "start_engine_on_launch": self.app_state.start_engine_on_launch,
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
             "safety_limiter": self.settings.safety_limiter,
@@ -419,12 +501,14 @@ impl Console {
                         | Action::InputDevice(..)
                         | Action::OutputDevice(..)
                         | Action::Device(..)
+                        | Action::AppSource(..)
                         | Action::File(..)
                         | Action::Drop(Drag::Slot(..) | Drag::Plugin(_), ..)
                         | Action::Remove(..)
                         | Action::Locate(..)
                         | Action::Scan(_)
                         | Action::Save(..)
+                        | Action::Engine(false)
                 )
             {
                 return Err("Close the plugin editor to finish applying its state first".into());
@@ -468,7 +552,9 @@ impl Console {
             | Action::Rename(i, _)
             | Action::InputDevice(i, _)
             | Action::OutputDevice(i, _)
+            | Action::OutputFollowMonitor(i, _)
             | Action::Device(i, _)
+            | Action::AppSource(i, _)
             | Action::File(_, Some(i))
             | Action::Save(_, Some(i)) => {
                 channel_at(*i)?;
@@ -481,7 +567,13 @@ impl Console {
         self.validate(&action)?;
         let marks_dirty = !matches!(
             action,
-            Action::Monitor | Action::Scan(_) | Action::Save(..) | Action::SafetyLimiter(_)
+            Action::Monitor
+                | Action::Engine(_)
+                | Action::StartEngineOnLaunch(_)
+                | Action::AppSource(..)
+                | Action::Scan(_)
+                | Action::Save(..)
+                | Action::SafetyLimiter(_)
         );
         let s = &mut self.session;
         match action {
@@ -506,10 +598,17 @@ impl Console {
                 s.channels[i].color = next;
             }
             Action::InputDevice(i, device_id) => {
-                let c = &mut s.channels[i];
-                if !matches!(c.role, Role::Input | Role::Group) {
+                if !matches!(s.channels[i].role, Role::Input | Role::Group) {
                     return Err("Only Input and Bus channels can select an input device".into());
                 }
+                let id = s.channels[i].id;
+                let release_err = if self.app_pool.get(id).is_some() {
+                    self.audio.set_device(s, id, Device::default())?;
+                    self.app_pool.release(id, &mut WindowsEndpointRouter).err()
+                } else {
+                    None
+                };
+                let c = &mut s.channels[i];
                 let normalized = match (c.role, device_id.as_deref()) {
                     (Role::Group, Some("")) => None,
                     _ => device_id,
@@ -526,11 +625,14 @@ impl Console {
                     }
                     astral_io::live::InputSource::Device(name) => name.clone(),
                 };
-                let id = c.id;
                 c.input_device = normalized;
-                if let Some(stream) = self.audio.live.take() {
-                    stream.stop()?;
-                    self.audio.start(s)?;
+                if self.audio.live.is_some() {
+                    self.audio.stop()?;
+                    if let Err(err) = self.audio.start(s) {
+                        self.engine_error = Some(err.to_string());
+                        return Err(err);
+                    }
+                    self.engine_error = None;
                 } else {
                     match src {
                         astral_io::live::InputSource::Device(name) => {
@@ -548,6 +650,9 @@ impl Console {
                         }
                     }
                 }
+                if let Some(err) = release_err {
+                    return Err(err.into());
+                }
             }
             Action::OutputDevice(i, device_id) => {
                 let c = &mut s.channels[i];
@@ -560,9 +665,13 @@ impl Console {
                 c.device_label = output_label(&src);
                 let id = c.id;
                 c.output_device = normalized;
-                if let Some(stream) = self.audio.live.take() {
-                    stream.stop()?;
-                    self.audio.start(s)?;
+                if self.audio.live.is_some() {
+                    self.audio.stop()?;
+                    if let Err(err) = self.audio.start(s) {
+                        self.engine_error = Some(err.to_string());
+                        return Err(err);
+                    }
+                    self.engine_error = None;
                 } else if let astral_io::live::OutputSource::Device(name) = src {
                     let found = astral_io::output_devices()
                         .ok()
@@ -576,13 +685,49 @@ impl Console {
                     self.audio.missing_outputs.remove(&id);
                 }
             }
+            Action::OutputFollowMonitor(i, follow) => {
+                let c = &s.channels[i];
+                if c.role != Role::Output {
+                    return Err("Only Output channels can configure Follow Monitor".into());
+                }
+                self.audio.set_output_follow_monitor(c.id, follow);
+            }
             Action::Device(i, mut d) => {
                 let c = &s.channels[i];
                 d.virtual_device_name = d.virtual_device_name.filter(|v| !v.trim().is_empty());
                 if d.expose_as_virtual_device && d.virtual_device_name.is_none() {
                     d.virtual_device_name = Some(c.name.clone());
                 }
-                self.audio.set_device(s, c.id, d)?;
+                let id = c.id;
+                d.follow_monitor = self.audio.follow_monitor(id);
+                self.audio.set_device(s, id, d)?;
+                if self.app_pool.get(id).is_some() {
+                    self.app_pool.release(id, &mut WindowsEndpointRouter)?;
+                }
+            }
+            Action::AppSource(i, target) => {
+                if s.channels[i].role != Role::Input {
+                    return Err("Only Input channels can capture an app".into());
+                }
+                let id = s.channels[i].id;
+                if let Some(app) = target {
+                    let cable_id = self
+                        .app_pool
+                        .plan_assign(id, &app, s, &self.audio.devices)?;
+                    let (_, warning) = self.app_pool.assign_on_cable(
+                        id,
+                        app,
+                        cable_id,
+                        &mut WindowsEndpointRouter,
+                        |dev| self.audio.set_device(s, id, dev).map_err(|e| e.to_string()),
+                    )?;
+                    if let Some(msg) = warning {
+                        return Err(msg.into());
+                    }
+                } else {
+                    self.audio.set_device(s, id, Device::default())?;
+                    self.app_pool.release(id, &mut WindowsEndpointRouter)?;
+                }
             }
             Action::Fader(i, j, gain, mute) => {
                 let gain = gain.clamp(0., 2.);
@@ -661,8 +806,10 @@ impl Console {
             Action::Save(path, target) => {
                 if let Some(i) = target {
                     s.channels[i].chain.save(&path)?
-                } else {
+                } else if self.app_pool.is_empty() {
                     self.audio.save(s, &path)?
+                } else {
+                    write_atomic(&path, &self.encode_session_without_auto_cables()?)?
                 }
             }
             Action::Locate(i, j, path) => {
@@ -686,12 +833,27 @@ impl Console {
                 self.audio.publish(&mut self.session, &[i])?;
             }
             Action::Monitor => {
-                if let Some(l) = self.audio.live.take() {
-                    l.stop()?;
-                    self.audio.missing_inputs.clear();
-                    self.audio.missing_outputs.clear();
+                let next = !self.app_state.monitor_enabled;
+                self.app_state.monitor_enabled = next;
+                self.audio.set_monitor_enabled(next);
+                self.persist_app_state();
+            }
+            Action::StartEngineOnLaunch(enabled) => {
+                self.app_state.start_engine_on_launch = enabled;
+                self.persist_app_state();
+            }
+            Action::Engine(enabled) => {
+                if enabled {
+                    if self.audio.live.is_none() {
+                        if let Err(err) = self.audio.start(s) {
+                            self.engine_error = Some(err.to_string());
+                            return Err(err);
+                        }
+                        self.engine_error = None;
+                    }
                 } else {
-                    self.audio.start(s)?;
+                    self.audio.stop()?;
+                    self.engine_error = None;
                 }
             }
             Action::AddInput | Action::AddBus | Action::AddOutput => {
@@ -711,9 +873,13 @@ impl Console {
                 let number = s.channels.iter().filter(|c| c.role == role).count() + 1;
                 s.channels
                     .push(channel(id, role, &format!("{prefix} {number}")));
-                if let Some(stream) = self.audio.live.take() {
-                    stream.stop()?;
-                    self.audio.start(s)?;
+                if self.audio.live.is_some() {
+                    self.audio.stop()?;
+                    if let Err(err) = self.audio.start(s) {
+                        self.engine_error = Some(err.to_string());
+                        return Err(err);
+                    }
+                    self.engine_error = None;
                 }
             }
             Action::DeleteBus(i) => {
@@ -751,9 +917,19 @@ impl Console {
                 self.audio
                     .sends
                     .retain(|&(src, dst), _| src != deleted_id && dst != deleted_id);
-                if let Some(stream) = self.audio.live.take() {
-                    stream.stop()?;
-                    self.audio.start(s)?;
+                if let Err(err) = self
+                    .app_pool
+                    .release(deleted_id, &mut WindowsEndpointRouter)
+                {
+                    eprintln!("{err}");
+                }
+                if self.audio.live.is_some() {
+                    self.audio.stop()?;
+                    if let Err(err) = self.audio.start(s) {
+                        self.engine_error = Some(err.to_string());
+                        return Err(err);
+                    }
+                    self.engine_error = None;
                 } else {
                     self.audio.route(s)?;
                 }
@@ -772,6 +948,7 @@ impl Console {
                 }
                 self.audio.load(s, target, &path, &self.index)?;
                 if target.is_none() {
+                    let _ = self.app_pool.release_all(&mut WindowsEndpointRouter);
                     self.settings.active_scene = None;
                     self.persist_settings();
                 }
@@ -900,6 +1077,9 @@ fn dispatch_binding_target(app: &AppHandle, target: BindingTarget, value: Option
     };
     if !action {
         return;
+    }
+    if matches!(target, BindingTarget::ToggleMonitor) {
+        refresh_tray_menu(app);
     }
     if wake {
         wake_service(app);
@@ -1056,6 +1236,9 @@ fn cancel_binding_learn(app: AppHandle) -> Reply {
     emit_bindings(&app);
     Ok(())
 }
+fn release_all_apps(app: &AppHandle) {
+    locked(app).release_all_apps();
+}
 fn flush_session(app: &AppHandle) {
     let pending = locked(app).take_autosave(true);
     if let Some((path, bytes)) = pending
@@ -1083,6 +1266,7 @@ fn build_tray_menu(
     app: &AppHandle,
     scenes: &[String],
     active: Option<&str>,
+    monitor_enabled: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let mut sub = SubmenuBuilder::new(app, "Scenes");
     if scenes.is_empty() {
@@ -1099,9 +1283,12 @@ fn build_tray_menu(
         }
     }
     let scenes_menu = sub.build()?;
+    let monitor_item = CheckMenuItemBuilder::with_id("monitor", "Monitor")
+        .checked(monitor_enabled)
+        .build(app)?;
     MenuBuilder::new(app)
         .text("show", "Show Mixer")
-        .text("monitor", "Monitor Toggle")
+        .item(&monitor_item)
         .separator()
         .item(&scenes_menu)
         .separator()
@@ -1112,14 +1299,15 @@ fn refresh_tray_menu(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let (scenes, active) = {
+    let (scenes, active, monitor_enabled) = {
         let c = locked(app);
         (
             c.list_scenes().unwrap_or_default(),
             c.settings.active_scene.clone(),
+            c.app_state.monitor_enabled,
         )
     };
-    if let Ok(menu) = build_tray_menu(app, &scenes, active.as_deref()) {
+    if let Ok(menu) = build_tray_menu(app, &scenes, active.as_deref(), monitor_enabled) {
         let _ = tray.set_menu(Some(menu));
     }
 }
@@ -1185,16 +1373,16 @@ fn delete_scene(app: AppHandle, name: String) -> Reply {
 }
 #[tauri::command]
 fn change(app: AppHandle, action: Action) -> Reply {
-    let monitor = matches!(action, Action::Monitor);
-    let loaded_file = matches!(action, Action::File(_, None));
+    let refresh_tray = matches!(action, Action::Monitor | Action::File(_, None));
+    let state_change = matches!(action, Action::Monitor | Action::Engine(_));
     let mut c = locked(&app);
     let result = c.apply(action).map_err(|e| e.to_string());
-    let wake = monitor || c.dirty_since.is_some();
+    let wake = state_change || c.dirty_since.is_some();
     drop(c);
     if wake {
         wake_service(&app);
     }
-    if loaded_file && result.is_ok() {
+    if refresh_tray && result.is_ok() {
         refresh_tray_menu(&app);
     }
     result
@@ -1207,6 +1395,21 @@ fn cable_status() -> std::result::Result<Vec<Value>, String> {
     })).collect())
 }
 
+#[tauri::command]
+fn list_app_audio_sessions() -> std::result::Result<Vec<Value>, String> {
+    let sessions = astral_io::apps::list_app_audio_sessions().map_err(|e| e.to_string())?;
+    Ok(sessions
+        .into_iter()
+        .map(|s| {
+            json!({
+                "pid": s.pid,
+                "name": s.name,
+                "exe_path": s.exe_path,
+                "persisted_endpoint_id": s.persisted_endpoint_id,
+            })
+        })
+        .collect())
+}
 #[tauri::command]
 fn list_input_devices() -> std::result::Result<Vec<Value>, String> {
     let devices = astral_io::input_devices().map_err(|e| e.to_string())?;
@@ -1538,6 +1741,11 @@ pub fn run(start_minimized: bool) -> Result {
     let last_session_path = config_dir.as_ref().map(|dir| dir.join("last_session.json"));
     let scenes_dir = config_dir.as_ref().map(|dir| dir.join("scenes"));
     let settings_path = config_dir.as_ref().map(|dir| dir.join("settings.json"));
+    let app_state_path = config_dir.as_ref().map(|dir| dir.join("app_state.json"));
+    let app_state = app_state_path
+        .as_deref()
+        .map(AppState::load)
+        .unwrap_or_default();
     let bindings_path = config_dir.as_ref().map(|dir| dir.join("bindings.json"));
     let bindings = bindings_path
         .as_deref()
@@ -1550,16 +1758,30 @@ pub fn run(start_minimized: bool) -> Result {
     {
         settings.active_scene = None;
     }
-    let (session, mut audio) = last_session_path.as_deref().map_or_else(
+    let (mut session, mut audio) = last_session_path.as_deref().map_or_else(
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
     audio.safety_limiter = settings.safety_limiter;
+    audio.set_monitor_enabled(app_state.monitor_enabled);
+    // Start routing and virtual cables automatically regardless of Monitor state.
+    let engine_error = if app_state.start_engine_on_launch {
+        match audio.start(&mut session) {
+            Ok(()) => None,
+            Err(err) => {
+                eprintln!("Audio engine failed to start: {err}");
+                Some(err.to_string())
+            }
+        }
+    } else {
+        None
+    };
     let initial_scenes = scenes_dir
         .as_deref()
         .and_then(|dir| scenes::list_scenes(dir).ok())
         .unwrap_or_default();
     let initial_active = settings.active_scene.clone();
+    let initial_monitor = app_state.monitor_enabled;
     let console = Console {
         index,
         settings,
@@ -1570,6 +1792,10 @@ pub fn run(start_minimized: bool) -> Result {
         last_session_path,
         scenes_dir,
         settings_path,
+        app_state_path,
+        app_state,
+        app_pool: AppPool::default(),
+        engine_error,
         bindings_path,
         bindings,
         learning: None,
@@ -1585,6 +1811,7 @@ pub fn run(start_minimized: bool) -> Result {
             get_autostart,
             set_autostart,
             cable_status,
+            list_app_audio_sessions,
             list_input_devices,
             set_channel_input,
             list_output_devices,
@@ -1639,7 +1866,12 @@ pub fn run(start_minimized: bool) -> Result {
                 .inner()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = Some(midi);
-            let menu = build_tray_menu(app.handle(), &initial_scenes, initial_active.as_deref())?;
+            let menu = build_tray_menu(
+                app.handle(),
+                &initial_scenes,
+                initial_active.as_deref(),
+                initial_monitor,
+            )?;
             TrayIconBuilder::with_id(TRAY_ID)
                 .icon(
                     app.default_window_icon()
@@ -1670,6 +1902,7 @@ pub fn run(start_minimized: bool) -> Result {
                             notify(app, error);
                         }
                         "quit" => {
+                            release_all_apps(app);
                             flush_session(app);
                             app.state::<ManagedHotkeys>()
                                 .inner()
@@ -1681,9 +1914,7 @@ pub fn run(start_minimized: bool) -> Result {
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
                                 .take();
-                            if let Some(live) = locked(app).audio.live.take() {
-                                let _ = live.stop();
-                            }
+                            let _ = locked(app).audio.stop();
                             app.exit(0);
                         }
                         _ => (),
@@ -1715,6 +1946,7 @@ pub fn run(start_minimized: bool) -> Result {
                 api.prevent_exit();
             }
             RunEvent::Exit => {
+                release_all_apps(app);
                 flush_session(app);
                 app.state::<ManagedHotkeys>()
                     .inner()
@@ -1750,6 +1982,10 @@ mod tests {
             last_session_path: None,
             scenes_dir: None,
             settings_path: None,
+            app_state_path: None,
+            app_state: AppState::default(),
+            app_pool: AppPool::default(),
+            engine_error: None,
             bindings_path: None,
             bindings: BindingsStore::default(),
             learning: None,
@@ -2036,6 +2272,7 @@ mod tests {
                 virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: Some("Stale".into()),
+                ..Default::default()
             },
         );
         c.dirty_since = None;
@@ -2182,6 +2419,7 @@ mod tests {
                 virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: None,
+                ..Default::default()
             },
         ))?;
         c.apply(Action::Device(
@@ -2190,6 +2428,7 @@ mod tests {
                 virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: Some("Discord Mic".into()),
+                ..Default::default()
             },
         ))?;
         c.apply(serde_json::from_value(json!({"Drop":[{"Channel":2},0,0]}))?)?;
@@ -2215,6 +2454,7 @@ mod tests {
             virtual_cable_id: Some(index),
             virtual_device_name: Some(name.into()),
             expose_as_virtual_device: true,
+            ..Default::default()
         };
         c.apply(Action::Device(0, device(7, "Player")))?;
         c.apply(Action::Device(1, device(7, "Stream")))?;
@@ -2768,5 +3008,116 @@ mod tests {
         assert_eq!(offline.pdc_latency_ms, 0.0);
         assert_eq!(offline.total_latency_ms, 0.0);
         assert!(offline.total_latency_ms.is_finite());
+    }
+
+    #[test]
+    fn app_state_persists_defaults_and_monitor_toggle() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-app-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app_state.json");
+
+        assert_eq!(AppState::load(&path), AppState::default());
+        assert!(AppState::default().monitor_enabled);
+        assert!(AppState::default().start_engine_on_launch);
+
+        let mut c = offline();
+        c.app_state_path = Some(path.clone());
+        assert_eq!(c.snapshot()["monitor_enabled"], true);
+        assert_eq!(c.snapshot()["start_engine_on_launch"], true);
+        assert_eq!(c.snapshot()["engine_running"], false);
+
+        // Toggling Monitor updates state and persists without dirtying the session.
+        c.apply(Action::Monitor)?;
+        assert!(c.dirty_since.is_none());
+        assert!(!c.app_state.monitor_enabled);
+        assert!(!c.audio.monitor_enabled);
+        assert_eq!(c.snapshot()["monitor_enabled"], false);
+        assert_eq!(
+            AppState::load(&path),
+            AppState {
+                monitor_enabled: false,
+                start_engine_on_launch: true,
+            }
+        );
+
+        // Start-engine-on-launch persists independently.
+        c.apply(Action::StartEngineOnLaunch(false))?;
+        assert_eq!(c.snapshot()["start_engine_on_launch"], false);
+        assert_eq!(
+            AppState::load(&path),
+            AppState {
+                monitor_enabled: false,
+                start_engine_on_launch: false,
+            }
+        );
+
+        // Corrupt or partial state files fall back cleanly to defaults.
+        std::fs::write(&path, b"{broken")?;
+        assert_eq!(AppState::load(&path), AppState::default());
+        std::fs::write(&path, br#"{"monitor_enabled":false}"#)?;
+        assert_eq!(
+            AppState::load(&path),
+            AppState {
+                monitor_enabled: false,
+                start_engine_on_launch: true,
+            }
+        );
+
+        // Stopping an already stopped engine succeeds and clears any prior error.
+        c.engine_error = Some("temporary error".into());
+        c.apply(Action::Engine(false))?;
+        assert!(c.engine_error.is_none());
+        assert_eq!(c.snapshot()["engine_error"], Value::Null);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn output_follow_monitor_persists_defaults_and_preserves_across_device_edits() -> Result {
+        let dir =
+            std::env::temp_dir().join(format!("astral-follow-monitor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.json");
+
+        let mut c = offline();
+        c.last_session_path = Some(path.clone());
+        // Default is true for existing Output buses; non-Output buses reject toggling.
+        assert_eq!(c.snapshot()["channels"][2]["follow_monitor"], true);
+        assert!(c.apply(Action::OutputFollowMonitor(0, false)).is_err());
+        assert!(c.apply(Action::OutputFollowMonitor(1, false)).is_err());
+
+        c.apply(Action::OutputFollowMonitor(2, false))?;
+        assert!(c.dirty_since.is_some());
+        assert_eq!(c.snapshot()["channels"][2]["follow_monitor"], false);
+
+        // Changing Virtual Mic settings must not overwrite follow_monitor.
+        c.apply(Action::Device(
+            2,
+            Device {
+                virtual_cable_id: Some(0),
+                expose_as_virtual_device: true,
+                virtual_device_name: Some("Stream".into()),
+                follow_monitor: true,
+            },
+        ))?;
+        assert_eq!(c.snapshot()["channels"][2]["follow_monitor"], false);
+
+        c.apply(Action::Save(path.clone(), None))?;
+        let (restored, audio) = restore_session(&path, &[]);
+        assert_eq!(restored.channels[2].id, 3);
+        assert!(!audio.follow_monitor(3));
+
+        // Legacy session JSON without follow_monitor defaults to true.
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        if let Some(obj) = json["channels"][2].as_object_mut() {
+            obj.remove("follow_monitor");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+        let (_, legacy_audio) = restore_session(&path, &[]);
+        assert!(legacy_audio.follow_monitor(3));
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

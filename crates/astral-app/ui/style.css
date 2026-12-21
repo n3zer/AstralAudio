@@ -418,6 +418,103 @@ header .handle {
 .device-row:has(:disabled) {
   opacity: 0.65;
 }
+.source-row {
+  gap: 4px;
+}
+.source-label {
+  flex: none;
+}
+.source-refresh {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  padding: 0;
+  color: var(--soft);
+  background: var(--canvas);
+  border: 1px solid #353535;
+}
+.source-refresh svg {
+  width: 11px;
+  height: 11px;
+}
+.source-refresh:hover {
+  color: var(--ink);
+  border-color: #666;
+}
+.app-source-btn {
+  justify-content: space-between;
+}
+.auto-tag {
+  flex: none;
+  margin-left: auto;
+  font:
+    600 9px/1 Consolas,
+    monospace;
+  color: var(--active);
+  opacity: 0.85;
+}
+.source-error {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  margin-bottom: 4px;
+  border: 1px solid #8a4949;
+  border-radius: 3px;
+  background: #2b1a1b;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.source-error-close {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  color: inherit;
+}
+.source-error-close svg {
+  width: 11px;
+  height: 11px;
+}
+.source-note {
+  display: block;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--soft);
+  margin-bottom: 3px;
+  text-align: left;
+}
+.follow-monitor-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 22px;
+  margin-bottom: 4px;
+  padding: 0 6px;
+  gap: 5px;
+  font-size: 11px;
+  background: var(--canvas);
+  border: 1px solid #444;
+  color: var(--ink);
+}
+.follow-monitor-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.follow-monitor-btn:hover {
+  border-color: #777;
+}
+.follow-monitor-btn[aria-pressed="true"] {
+  background: #1c3027;
+  border-color: #395e4d;
+  color: var(--active);
+}
+.follow-monitor-btn[aria-pressed="false"] {
+  background: #242424;
+  border-color: #555;
+  color: var(--ink);
+}
 .cable-btn {
   justify-content: flex-start;
   background: var(--canvas);
@@ -1036,6 +1133,7 @@ footer {
 }
 footer span:first-child,
 footer span:last-child,
+.monitor-state,
 .latency {
   flex: none;
 }

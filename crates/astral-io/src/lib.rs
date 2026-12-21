@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod shm;
 
 use cpal::traits::{DeviceTrait, HostTrait};

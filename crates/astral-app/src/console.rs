@@ -203,6 +203,44 @@ pub fn output_label(source: &OutputSource) -> String {
     }
 }
 
+fn append_monitor_routes(routes: &mut Vec<Route>, output_count: usize) {
+    for i in 0..output_count {
+        routes.push(Route::between(
+            BusId::Output(i),
+            BusId::Output(output_count + i),
+            SendTap::PostFader,
+        ));
+    }
+}
+
+fn map_monitor_output_ids<'a>(
+    output_ids: &'a [u32],
+    indices: &'a [usize],
+) -> impl Iterator<Item = u32> + 'a {
+    let offset = output_ids.len();
+    indices
+        .iter()
+        .filter_map(move |&idx| idx.checked_sub(offset))
+        .filter_map(|idx| output_ids.get(idx).copied())
+}
+
+fn shadow_is_muted(monitor_enabled: bool, follow_monitor: bool) -> bool {
+    !monitor_enabled && follow_monitor
+}
+
+fn set_shadow_mute(
+    control: &MixerControl,
+    output_count: usize,
+    monitor_enabled: bool,
+    follow_monitor: &[bool],
+) {
+    for (i, bus) in control.buses.iter().skip(output_count).enumerate() {
+        let follows = follow_monitor.get(i).copied().unwrap_or(true);
+        bus.fader
+            .set_mute(shadow_is_muted(monitor_enabled, follows));
+    }
+}
+
 pub struct Audio {
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
@@ -210,6 +248,9 @@ pub struct Audio {
     pub missing_inputs: HashSet<u32>,
     pub missing_outputs: HashSet<u32>,
     pub safety_limiter: bool,
+    pub monitor_enabled: bool,
+    monitor_outputs: usize,
+    monitor_output_ids: Vec<u32>,
     slots: HashMap<(u32, usize), (Arc<SlotControls>, Editor)>,
     editing: Option<((u32, usize), Arc<SlotControls>, Editor)>,
     pub sends: HashMap<(u32, u32), Arc<Fader>>,
@@ -224,6 +265,9 @@ impl Default for Audio {
             missing_inputs: HashSet::new(),
             missing_outputs: HashSet::new(),
             safety_limiter: true,
+            monitor_enabled: true,
+            monitor_outputs: 0,
+            monitor_output_ids: Vec::new(),
             slots: HashMap::new(),
             editing: None,
             sends: HashMap::new(),
@@ -254,9 +298,10 @@ fn lookup(control: &MixerControl, id: NodeId) -> &NodeControl {
 }
 impl Audio {
     pub fn route(&mut self, session: &SessionPreset) -> Result {
-        let routes = routes(session)?;
+        let mut routes = routes(session)?;
         let handles = send_handles(session, &routes);
         if let Some(stream) = &mut self.live {
+            append_monitor_routes(&mut routes, self.monitor_outputs);
             stream.control.route(routes)?;
         } else {
             graph(session, 48000, 1)?.0.route(routes)?;
@@ -290,9 +335,7 @@ impl Audio {
             match stream.route_cables(routes) {
                 Err(astral_io::live::CableError::Rate) => {
                     // The first live assignment can require changing the graph clock.
-                    if let Some(old) = self.live.take() {
-                        old.stop()?;
-                    }
+                    self.stop()?;
                     if let Err(error) = self.start_with_routes(session, routes) {
                         self.start(session)?;
                         return Err(error);
@@ -302,6 +345,48 @@ impl Audio {
             }
         }
         self.devices.insert(id, device);
+        Ok(())
+    }
+
+    pub fn follow_monitor(&self, id: u32) -> bool {
+        self.devices.get(&id).is_none_or(|d| d.follow_monitor)
+    }
+
+    pub fn set_monitor_enabled(&mut self, enabled: bool) {
+        self.monitor_enabled = enabled;
+        if let Some(stream) = &self.live {
+            let flags: Vec<bool> = self
+                .monitor_output_ids
+                .iter()
+                .map(|&id| self.follow_monitor(id))
+                .collect();
+            set_shadow_mute(&stream.control, self.monitor_outputs, enabled, &flags);
+        }
+    }
+
+    pub fn set_output_follow_monitor(&mut self, id: u32, follow: bool) {
+        self.devices.entry(id).or_default().follow_monitor = follow;
+        // Toggle only this output's shadow bus so live cables/sends/VST3 stay uninterrupted.
+        if let Some(stream) = &self.live
+            && let Some(idx) = self
+                .monitor_output_ids
+                .iter()
+                .position(|&out_id| out_id == id)
+            && let Some(bus) = stream.control.buses.get(self.monitor_outputs + idx)
+        {
+            bus.fader
+                .set_mute(shadow_is_muted(self.monitor_enabled, follow));
+        }
+    }
+
+    pub fn stop(&mut self) -> Result {
+        self.monitor_outputs = 0;
+        self.monitor_output_ids.clear();
+        self.missing_inputs.clear();
+        self.missing_outputs.clear();
+        if let Some(stream) = self.live.take() {
+            stream.stop()?;
+        }
         Ok(())
     }
 
@@ -336,10 +421,23 @@ impl Audio {
             .collect();
         outputs.sort_by_key(|c| c.id);
         let output_ids: Vec<u32> = outputs.iter().map(|c| c.id).collect();
-        let output_sources: Vec<OutputSource> = outputs
+        let output_count = output_ids.len();
+        let follow_flags: Vec<bool> = output_ids
             .iter()
-            .map(|c| channel_output_source(c.role, c.output_device.as_deref()))
+            .map(|&id| self.follow_monitor(id))
             .collect();
+        // Real output buses feed virtual cables post-fader while shadow buses
+        // own physical sinks so toggling Monitor never drops cable audio.
+        let output_sources: Vec<OutputSource> =
+            std::iter::repeat_n(OutputSource::None, output_count)
+                .chain(
+                    outputs
+                        .iter()
+                        .map(|c| channel_output_source(c.role, c.output_device.as_deref())),
+                )
+                .collect();
+        let mut live_routes = routes;
+        append_monitor_routes(&mut live_routes, output_count);
         let stream = LiveStream::start_with_cables(
             BLOCK,
             input_sources,
@@ -360,10 +458,14 @@ impl Audio {
                         .map(|c| self.chain(c, rate, n))
                         .collect::<std::result::Result<Vec<_>, _>>()
                 };
+                let mut output_chains = chains(Role::Output)?;
+                for _ in 0..output_count {
+                    output_chains.push(FxChain::new(vec![], rate, n)?);
+                }
                 let (mut ctrl, graph) = MixerGraph::with_groups(
                     chains(Role::Input)?,
                     chains(Role::Group)?,
-                    chains(Role::Output)?,
+                    output_chains,
                     DEFAULT_MAX_PDC,
                 )?;
                 for c in &session.channels {
@@ -375,8 +477,9 @@ impl Audio {
                     control.set_pan(c.pan);
                     control.set_mode(channel_mode(c.signal_mode));
                 }
+                set_shadow_mute(&ctrl, output_count, self.monitor_enabled, &follow_flags);
                 ctrl.set_safety_limiter(self.safety_limiter);
-                ctrl.route(routes.clone())?;
+                ctrl.route(live_routes.clone())?;
                 Ok((ctrl, graph))
             },
         )?;
@@ -391,11 +494,10 @@ impl Audio {
                     .filter_map(|&idx| group_ids.get(idx).copied()),
             )
             .collect();
-        self.missing_outputs = stream
-            .missing_outputs
-            .iter()
-            .filter_map(|&idx| output_ids.get(idx).copied())
-            .collect();
+        self.missing_outputs =
+            map_monitor_output_ids(&output_ids, &stream.missing_outputs).collect();
+        self.monitor_outputs = output_count;
+        self.monitor_output_ids = output_ids;
         self.live = Some(stream);
         Ok(())
     }
@@ -409,7 +511,7 @@ impl Audio {
             .collect();
         ids.sort_unstable();
         self.missing_outputs
-            .extend(failed.iter().filter_map(|&idx| ids.get(idx).copied()));
+            .extend(map_monitor_output_ids(&ids, failed));
     }
     pub fn begin_edit(
         &mut self,
@@ -584,6 +686,7 @@ impl Audio {
         let extra: DeviceSettings = serde_json::from_slice(&std::fs::read(path)?)?;
         let mut audio = Audio {
             safety_limiter: self.safety_limiter,
+            monitor_enabled: self.monitor_enabled,
             ..Default::default()
         };
         audio.route(&next)?;
@@ -596,6 +699,7 @@ impl Audio {
         audio.cable_routes(&next, None)?;
         // Validate the replacement before touching the active audio stream.
         let was_live = if let Some(stream) = self.live.take() {
+            self.monitor_outputs = 0;
             stream.stop()?;
             true
         } else {
@@ -712,15 +816,160 @@ mod tests {
         assert!(audio.route(&s).is_err());
         Ok(())
     }
+    #[test]
+    fn monitor_mute_silences_shadow_output_without_muting_cable_bus() -> Result {
+        let s = initial();
+        let mut live_routes = routes(&s)?;
+        let output_count = 1;
+        append_monitor_routes(&mut live_routes, output_count);
+        let (mut ctrl, mut mixer) = MixerGraph::with_groups(
+            vec![FxChain::new(vec![], 48000, 4)?],
+            vec![FxChain::new(vec![], 48000, 4)?],
+            vec![
+                FxChain::new(vec![], 48000, 4)?,
+                FxChain::new(vec![], 48000, 4)?,
+            ],
+            DEFAULT_MAX_PDC,
+        )?;
+        ctrl.route(live_routes)?;
+        set_shadow_mute(&ctrl, output_count, true, &[true]);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(0.5);
+        right.fill(-0.5);
+        mixer.process(4)?;
+        assert_eq!(
+            mixer.output(0).ok_or("real")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        assert_eq!(
+            mixer.output(1).ok_or("shadow")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+
+        // Muting monitor keeps the real output bus (and Virtual Mic capture) live.
+        set_shadow_mute(&ctrl, output_count, false, &[true]);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(0.5);
+        right.fill(-0.5);
+        mixer.process(4)?;
+        assert_eq!(
+            mixer.output(0).ok_or("real")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        assert_eq!(
+            mixer.output(1).ok_or("shadow")?,
+            (&[0.; 4][..], &[0.; 4][..])
+        );
+        assert_eq!(ctrl.pdc_latency_samples(), 0);
+
+        // Missing/failed device indices map from shadow buses back to real IDs.
+        let ids = [30, 40];
+        let mapped: Vec<u32> = map_monitor_output_ids(&ids, &[0, 2, 3, 4]).collect();
+        assert_eq!(mapped, vec![30, 40]);
+
+        // Solo on an input still passes through real and shadow output buses.
+        set_shadow_mute(&ctrl, output_count, true, &[true]);
+        ctrl.strips[0].set_solo(true);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(0.25);
+        right.fill(-0.25);
+        mixer.process(4)?;
+        assert_eq!(
+            mixer.output(0).ok_or("real")?,
+            (&[0.25; 4][..], &[-0.25; 4][..])
+        );
+        assert_eq!(
+            mixer.output(1).ok_or("shadow")?,
+            (&[0.25; 4][..], &[-0.25; 4][..])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn follow_monitor_keeps_independent_output_and_cables_active_when_monitor_off() -> Result {
+        let mut s = initial();
+        s.channels.push(channel(4, Role::Output, "Headphones"));
+        s.channels[0].sends.push(send(4));
+        let mut live_routes = routes(&s)?;
+        let output_count = 2;
+        append_monitor_routes(&mut live_routes, output_count);
+        let (mut ctrl, mut mixer) = MixerGraph::with_groups(
+            vec![FxChain::new(vec![], 48000, 4)?],
+            vec![FxChain::new(vec![], 48000, 4)?],
+            (0..4)
+                .map(|_| FxChain::new(vec![], 48000, 4))
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            DEFAULT_MAX_PDC,
+        )?;
+        ctrl.route(live_routes)?;
+
+        // Output 0 follows Monitor; Output 1 is independent (follow_monitor = false).
+        set_shadow_mute(&ctrl, output_count, false, &[true, false]);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(0.5);
+        right.fill(-0.5);
+        mixer.process(4)?;
+        // Both real output buses remain active for Virtual Mic capture.
+        assert_eq!(
+            mixer.output(0).ok_or("real 0")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        assert_eq!(
+            mixer.output(1).ok_or("real 1")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        // Only the output following Monitor is muted on its physical shadow sink.
+        assert_eq!(
+            mixer.output(2).ok_or("shadow 0")?,
+            (&[0.; 4][..], &[0.; 4][..])
+        );
+        assert_eq!(
+            mixer.output(3).ok_or("shadow 1")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+
+        // Enabling Monitor restores shadow 0 while shadow 1 remains unaffected.
+        set_shadow_mute(&ctrl, output_count, true, &[true, false]);
+        let (left, right) = mixer.input(0).ok_or("input")?;
+        left.fill(0.5);
+        right.fill(-0.5);
+        mixer.process(4)?;
+        assert_eq!(
+            mixer.output(2).ok_or("shadow 0")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        assert_eq!(
+            mixer.output(3).ok_or("shadow 1")?,
+            (&[0.5; 4][..], &[-0.5; 4][..])
+        );
+        Ok(())
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // Extend the v1 wire format locally. Plugin-host still validates all plugin blobs.
-#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Device {
     pub expose_as_virtual_device: bool,
     pub virtual_cable_id: Option<u8>,
     pub virtual_device_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub follow_monitor: bool,
+}
+
+impl Default for Device {
+    fn default() -> Self {
+        Self {
+            expose_as_virtual_device: false,
+            virtual_cable_id: None,
+            virtual_device_name: None,
+            follow_monitor: true,
+        }
+    }
 }
 #[derive(serde::Deserialize)]
 struct DeviceSettings {
@@ -773,6 +1022,7 @@ impl Audio {
             data["channels"][i]["expose_as_virtual_device"] = d.expose_as_virtual_device.into();
             data["channels"][i]["virtual_cable_id"] = d.virtual_cable_id.into();
             data["channels"][i]["virtual_device_name"] = d.virtual_device_name.into();
+            data["channels"][i]["follow_monitor"] = d.follow_monitor.into();
         }
         Ok(serde_json::to_vec_pretty(&data)?)
     }

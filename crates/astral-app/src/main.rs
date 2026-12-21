@@ -176,6 +176,7 @@ fn test_plugin(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+mod app_pool;
 mod autostart;
 mod bindings;
 mod chain;

@@ -115,6 +115,7 @@ fn control<T: Send + 'static>(
 }
 
 pub(crate) fn inspect(path: PathBuf) -> Result<Vec<PluginInfo>> {
+    let path = module::normalize_path(path);
     control(move |state| {
         Ok(state
             .module(path)?
@@ -223,7 +224,7 @@ pub struct Vst3Plugin {
 impl Vst3Plugin {
     /// Loads a trusted native module. With no UID, select the first audio class.
     pub fn load(path: &Path, id: Option<&str>) -> Result<Self> {
-        let path = path.canonicalize()?;
+        let path = module::normalize_path(path.canonicalize()?);
         let id = id.map(str::to_owned);
         control(move |state| {
             let (instance, info) = Instance::new(state.module(path)?, id.as_deref())?;

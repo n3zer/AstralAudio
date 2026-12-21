@@ -41,3 +41,6 @@ export const Headphones = icon(
 export const Settings2 = icon(
   "M3 7h4m5 0h9M3 17h10m5 0h3M7 5h5v4H7zM13 15h5v4h-5z",
 );
+export const RefreshCw = icon(
+  "M21 12a9 9 0 0 1-15.4 6.4L3 16M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M3 21v-5h5",
+);
