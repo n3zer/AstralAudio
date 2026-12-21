@@ -26,3 +26,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [build-dependencies]
 tauri-build = "2"
+
+[dev-dependencies]
+cpal = "0.16"
+rtrb = "0.3"

@@ -516,9 +516,36 @@ impl LiveStream {
                 Some((device, config))
             })
             .collect();
-        let primary = devices.iter().position(Option::is_some);
+        let needs_48k = routes != CableRoutes::default();
+        let compatible = |config: &StreamConfig| {
+            !needs_48k || config.sample_rate.0 == crate::shm::v2::SAMPLE_RATE
+        };
+        let primary = devices
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|(_, config)| compatible(config)));
         let (output, mut oc) = match primary.and_then(|p| devices[p].clone()) {
             Some(found) => found,
+            // A shared-mode hardware endpoint can be fixed at 44.1 kHz. Drive
+            // the graph silently at the ABI rate and resample bound sinks below.
+            None if needs_48k => {
+                let clock = |device: cpal::Device| {
+                    let config = configuration(device.supported_output_configs().ok()?)?;
+                    compatible(&config).then_some((device, config))
+                };
+                default_output
+                    .and_then(clock)
+                    .or_else(|| {
+                        host.output_devices()
+                            .ok()?
+                            .filter(|device| {
+                                device
+                                    .name()
+                                    .is_ok_and(|n| n.contains("AstralAudio Virtual Audio Device"))
+                            })
+                            .find_map(clock)
+                    })
+                    .ok_or(CableError::Rate)?
+            }
             // No bound device is usable: clock the mixer from the default device silently.
             None => {
                 let device = default_output.ok_or(LiveError::Missing("output"))?;

@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "channels": [
+    {
+      "id": 1,
+      "name": "Playback Cable 1",
+      "role": "Input",
+      "device_label": "None",
+      "input_device": "",
+      "output_device": null,
+      "virtual_cable_id": 0,
+      "virtual_device_name": "Playback Cable 1",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": false,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": [
+        {
+          "destination": 4,
+          "gain": 1,
+          "mute": false,
+          "tap": "Post"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Playback Cable 2",
+      "role": "Input",
+      "device_label": "None",
+      "input_device": "",
+      "output_device": null,
+      "virtual_cable_id": 1,
+      "virtual_device_name": "Playback Cable 2",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": false,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": [
+        {
+          "destination": 5,
+          "gain": 1,
+          "mute": false,
+          "tap": "Post"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Playback Cable 3",
+      "role": "Input",
+      "device_label": "None",
+      "input_device": "",
+      "output_device": null,
+      "virtual_cable_id": 2,
+      "virtual_device_name": "Playback Cable 3",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": false,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": [
+        {
+          "destination": 6,
+          "gain": 1,
+          "mute": false,
+          "tap": "Post"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Test Mic 1",
+      "role": "Output",
+      "device_label": "None",
+      "input_device": null,
+      "output_device": "",
+      "virtual_cable_id": 3,
+      "virtual_device_name": "Test Mic 1",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": true,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": []
+    },
+    {
+      "id": 5,
+      "name": "Test Mic 2",
+      "role": "Output",
+      "device_label": "None",
+      "input_device": null,
+      "output_device": "",
+      "virtual_cable_id": 4,
+      "virtual_device_name": "Test Mic 2",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": true,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": []
+    },
+    {
+      "id": 6,
+      "name": "Test Mic 3",
+      "role": "Output",
+      "device_label": "None",
+      "input_device": null,
+      "output_device": "",
+      "virtual_cable_id": 5,
+      "virtual_device_name": "Test Mic 3",
+      "expose_as_virtual_device": true,
+      "signal_mode": "Stereo",
+      "gain": 1,
+      "pan": 0,
+      "mute": false,
+      "solo": false,
+      "pinned_right": true,
+      "fx_bypass": false,
+      "chain": {
+        "schema_version": 1,
+        "slots": []
+      },
+      "sends": []
+    }
+  ]
+}

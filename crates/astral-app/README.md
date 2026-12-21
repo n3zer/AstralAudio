@@ -12,6 +12,16 @@ cargo run -p astral-app
 Repeat the frontend build after changing the UI. Pass `-- --help` to Cargo to list
 the existing command-line modes. Only launching without arguments starts Tauri.
 
+For a cable check, click **Load**, open [test-3-cables.json](scenes/test-3-cables.json),
+and turn **Monitor** on. Confirm 48000 Hz. Play into Windows playback endpoints
+Astral Virtual Output 1, Astral Virtual Output 2 and AstralAudio Virtual Cable 3.
+Record from AstralAudio Virtual Cable 4, 5 and 6 respectively. Test Mic 1–3
+are mixer aliases. This scene sends no audio to physical speakers.
+
+With the mixer closed and AstralAudioVad installed, run the live isolation test
+from the workspace root with
+`cargo test -p astral-app live_three_cables -- --ignored --nocapture`.
+
 Click a strip name to rename it. Drag a grip to move a strip or insert. Keyboard
 users can focus a grip, press Space, move with arrow keys and press Space to
 drop or Escape to cancel. Drag Send to a destination strip to route audio.

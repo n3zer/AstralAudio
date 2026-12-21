@@ -418,6 +418,7 @@ impl Console {
                         | Action::DeleteBus(_)
                         | Action::InputDevice(..)
                         | Action::OutputDevice(..)
+                        | Action::Device(..)
                         | Action::File(..)
                         | Action::Drop(Drag::Slot(..) | Drag::Plugin(_), ..)
                         | Action::Remove(..)
@@ -1734,6 +1735,9 @@ pub fn run(start_minimized: bool) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    mod cable_scene;
 
     fn offline() -> Console {
         Console {

@@ -21,7 +21,13 @@ export type ColorSwatch = {
 };
 
 export type MenuItem =
-  | { kind: "item"; label: string; hint?: string; action: () => void }
+  | {
+      kind: "item";
+      label: string;
+      hint?: string;
+      disabled?: boolean;
+      action: () => void;
+    }
   | { kind: "divider" }
   | { kind: "submenu"; label: string; items: MenuItem[] }
   | {
@@ -204,7 +210,7 @@ export function ContextMenu() {
     setPos({ left, top });
     const first =
       ref.current.querySelector<HTMLButtonElement>(
-        'button[role="menuitem"]',
+        'button[role="menuitem"]:not(:disabled)',
       ) ?? ref.current.querySelector<HTMLButtonElement>("button");
     first?.focus();
   }, [menu]);
@@ -248,7 +254,7 @@ export function ContextMenu() {
       }
       if (!ref.current) return;
       const buttons = Array.from(
-        ref.current.querySelectorAll<HTMLButtonElement>("button"),
+        ref.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
       );
       if (!buttons.length) return;
       const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -373,13 +379,15 @@ export function ContextMenu() {
             key={item.label}
             type="button"
             role="menuitem"
+            disabled={item.disabled}
+            title={item.hint ? item.label + " · " + item.hint : undefined}
             onMouseEnter={() => setOpenSub(null)}
             onClick={() => {
               closeMenu();
               item.action();
             }}
           >
-            <span>{item.label}</span>
+            <span className="truncate">{item.label}</span>
             {item.hint && <kbd>{item.hint}</kbd>}
           </button>
         );
@@ -396,6 +404,7 @@ export function ContextMenu() {
             sub.kind === "item" ? (
               <button
                 key={sub.label + "-" + subIdx}
+                disabled={sub.disabled}
                 type="button"
                 role="menuitem"
                 onClick={() => {

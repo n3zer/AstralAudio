@@ -284,16 +284,32 @@ impl Audio {
         Ok(routes)
     }
 
-    pub fn set_device(&mut self, session: &SessionPreset, id: u32, device: Device) -> Result {
+    pub fn set_device(&mut self, session: &mut SessionPreset, id: u32, device: Device) -> Result {
         let routes = self.cable_routes(session, Some((id, &device)))?;
         if let Some(stream) = &mut self.live {
-            stream.route_cables(routes)?;
+            match stream.route_cables(routes) {
+                Err(astral_io::live::CableError::Rate) => {
+                    // The first live assignment can require changing the graph clock.
+                    if let Some(old) = self.live.take() {
+                        old.stop()?;
+                    }
+                    if let Err(error) = self.start_with_routes(session, routes) {
+                        self.start(session)?;
+                        return Err(error);
+                    }
+                }
+                result => result?,
+            }
         }
         self.devices.insert(id, device);
         Ok(())
     }
 
     pub fn start(&mut self, session: &mut SessionPreset) -> Result {
+        self.start_with_routes(session, self.cable_routes(session, None)?)
+    }
+
+    fn start_with_routes(&mut self, session: &mut SessionPreset, cables: CableRoutes) -> Result {
         let routes = routes(session)?;
         self.sends = send_handles(session, &routes);
         let collect_role = |role: Role| {
@@ -329,7 +345,7 @@ impl Audio {
             input_sources,
             group_sources,
             output_sources,
-            self.cable_routes(session, None)?,
+            cables,
             |rate, n| {
                 self.slots.clear();
                 let mut chains = |role| {

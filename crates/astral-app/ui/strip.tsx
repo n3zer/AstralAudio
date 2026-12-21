@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Cable, GripVertical, Pin, Power, Route, Save, X } from "./icons";
+import { Cable, Mic, GripVertical, Pin, Power, Route, Save, X } from "./icons";
 import {
   act,
+  cableStatus,
   adjust,
   copyInsert,
   duplicateInsert,
@@ -22,9 +23,9 @@ import {
   type Channel,
   type InputDeviceInfo,
   type Level,
-  type OutputDeviceInfo,
   type SignalMode,
 } from "./model";
+import { assigned, astralCable, cableSlots } from "./routing";
 import { Handle, useDropSide, useTarget } from "./drag";
 import {
   bindingMenuItems,
@@ -126,161 +127,126 @@ function describeDevice(info: InputDeviceInfo) {
   );
 }
 
-function InputDeviceSelect({ c, i }: Props) {
+function DeviceSelect({ c, i }: Props) {
+  const output = c.role === "Output";
+  const group = c.role === "Group";
+  const overridden = c.role === "Input" && assigned(c);
   const [devices, setDevices] = useState<InputDeviceInfo[]>([]);
   const refresh = () => {
-    void listInputDevices()
+    void (output ? listOutputDevices() : listInputDevices())
       .then(setDevices)
       .catch(() => {});
   };
-  useEffect(() => {
-    refresh();
-  }, []);
-  const isGroup = c.role === "Group";
-  const selectedValue =
-    c.input_device === null
-      ? isGroup
-        ? ""
-        : DEFAULT_INPUT_VALUE
-      : c.input_device;
-  const currentInfo =
-    c.input_device &&
-    c.input_device.length > 0 &&
-    c.input_device !== DEFAULT_INPUT_VALUE
-      ? devices.find((d) => d.id === c.input_device)
-      : undefined;
-  const missingSaved =
-    !!c.input_device &&
-    c.input_device.length > 0 &&
-    c.input_device !== DEFAULT_INPUT_VALUE &&
-    !currentInfo;
-  const isDefault =
-    selectedValue === DEFAULT_INPUT_VALUE;
-  const isNone = selectedValue === "";
-  const tooltip = isDefault
-    ? "System Default input"
-    : isNone
-      ? isGroup
-        ? "No direct input (pure summing bus)"
-        : "No input assigned (silent)"
-      : c.input_missing || missingSaved
-        ? c.input_device + " (unavailable — outputting silence)"
-        : currentInfo
-          ? describeDevice(currentInfo)
-          : c.input_device!;
-  return (
-    <select
-      className="input-select"
-      aria-label={c.name + " input device"}
-      title={tooltip}
-      data-missing={c.input_missing || undefined}
-      value={selectedValue}
-      onFocus={refresh}
-      onPointerDown={refresh}
-      onChange={(e) => {
-        const value = e.target.value;
-        const next = isGroup
-          ? value === ""
-            ? null
-            : value
-          : value === DEFAULT_INPUT_VALUE
-            ? null
-            : value;
-        void setChannelInput(i, next);
-      }}
-    >
-      {isGroup ? (
-        <>
-          <option value="">None</option>
-          <option value={DEFAULT_INPUT_VALUE}>System Default</option>
-        </>
-      ) : (
-        <>
-          <option value={DEFAULT_INPUT_VALUE}>System Default</option>
-          <option value="">None</option>
-        </>
-      )}
-      {missingSaved && (
-        <option value={c.input_device!}>
-          {c.input_device} (Offline)
-        </option>
-      )}
-      {devices.map((d) => (
-        <option key={d.id} value={d.id}>
-          {d.name}
-          {d.is_default ? " (Default)" : ""}
-        </option>
-      ))}
-    </select>
-  );
-}
+  useEffect(refresh, [output]);
 
-function OutputDeviceSelect({ c, i }: Props) {
-  const [devices, setDevices] = useState<OutputDeviceInfo[]>([]);
-  const refresh = () => {
-    void listOutputDevices()
-      .then(setDevices)
-      .catch(() => {});
+  // A group sums sends by default. Other strips follow Windows by default.
+  const fallback = group ? "" : DEFAULT_INPUT_VALUE;
+  const selected = (output ? c.output_device : c.input_device) ?? fallback;
+  const system = selected === DEFAULT_INPUT_VALUE;
+  const current = devices.find((d) =>
+    system ? d.is_default : d.id === selected,
+  );
+  const offline = !!selected && !system && !current;
+  const missing = offline || (output ? c.output_missing : c.input_missing);
+  const label = output
+    ? "Playback Out"
+    : overridden
+      ? "Standby In"
+      : group
+        ? "Direct In"
+        : current && astralCable(current.name)
+          ? "Virtual Mic In"
+          : "Windows In";
+  const tooltip = overridden
+    ? "Playback In replaces this input. Turn it off to use the Windows device."
+    : missing
+      ? selected + " (unavailable — silent)"
+      : current
+        ? describeDevice(current)
+        : system
+          ? "Windows system default"
+          : "None";
+  const option = (d: InputDeviceInfo) => {
+    const number = astralCable(d.name);
+    return (
+      <option key={d.id} value={d.id}>
+        {number && "Cable " + number + " · "}
+        {d.name}
+        {d.is_default && " (Default)"}
+      </option>
+    );
   };
-  useEffect(() => {
-    refresh();
-  }, []);
-  // `null` follows the system default; "" is an intentionally silent bus.
-  const selectedValue =
-    c.output_device === null ? DEFAULT_INPUT_VALUE : c.output_device;
-  const named = !!c.output_device;
-  const currentInfo = named
-    ? devices.find((d) => d.id === c.output_device)
-    : undefined;
-  const missingSaved = named && !currentInfo;
-  const tooltip =
-    selectedValue === DEFAULT_INPUT_VALUE
-      ? "System Default output"
-      : selectedValue === ""
-        ? "No output device (bus reaches no hardware)"
-        : c.output_missing || missingSaved
-          ? c.output_device + " (unavailable — feed silenced)"
-          : currentInfo
-            ? describeDevice(currentInfo)
-            : c.output_device!;
+  const virtual = devices.filter((d) => astralCable(d.name));
+  const others = devices.filter((d) => !astralCable(d.name));
+  const defaultDevice = devices.find((d) => d.is_default);
+  const number = defaultDevice && astralCable(defaultDevice.name);
   return (
-    <select
-      className="input-select"
-      aria-label={c.name + " output device"}
-      title={tooltip}
-      data-missing={c.output_missing || undefined}
-      value={selectedValue}
-      onFocus={refresh}
-      onPointerDown={refresh}
-      onChange={(e) => {
-        const value = e.target.value;
-        void setChannelOutput(i, value === DEFAULT_INPUT_VALUE ? null : value);
-      }}
-    >
-      <option value={DEFAULT_INPUT_VALUE}>System Default</option>
-      <option value="">None</option>
-      {missingSaved && (
-        <option value={c.output_device!}>{c.output_device} (Offline)</option>
-      )}
-      {devices.map((d) => (
-        <option key={d.id} value={d.id}>
-          {d.name}
-          {d.is_default ? " (Default)" : ""}
+    <label className="device-row" title={tooltip}>
+      {label}
+      <select
+        className="input-select"
+        aria-label={c.name + " " + label}
+        disabled={overridden}
+        data-missing={(!overridden && missing) || undefined}
+        value={selected}
+        onFocus={refresh}
+        onPointerDown={refresh}
+        onChange={(e) => {
+          const value = e.target.value;
+          const setDevice = output ? setChannelOutput : setChannelInput;
+          void setDevice(i, value === fallback ? null : value);
+        }}
+      >
+        <option value={DEFAULT_INPUT_VALUE}>
+          {number
+            ? "Cable " + number + " (Default)"
+            : defaultDevice
+              ? "Default · " + defaultDevice.name
+              : "System Default"}
         </option>
-      ))}
-    </select>
+        <option value="">None</option>
+        {offline && <option value={selected}>{selected} (Offline)</option>}
+        {others.length > 0 && (
+          <optgroup label="Hardware & other Windows devices">
+            {others.map(option)}
+          </optgroup>
+        )}
+        {virtual.length > 0 && (
+          <optgroup
+            label={
+              output ? "Astral virtual playback" : "Astral virtual microphones"
+            }
+          >
+            {virtual.map(option)}
+          </optgroup>
+        )}
+      </select>
+    </label>
   );
 }
 
-function CableControls({ c, i, renameNonce }: Props & { renameNonce: number }) {
+function CableControls({
+  c,
+  i,
+  channels,
+  renameNonce,
+}: Props & { channels: Channel[]; renameNonce: number }) {
   const [renaming, setRenaming] = useState(false);
   const d = c.device;
-  const active = d.expose_as_virtual_device && d.virtual_cable_id != null;
+  const active = assigned(c);
   const name = d.virtual_device_name || c.name;
   useEffect(() => {
     if (renameNonce > 0) setRenaming(true);
   }, [renameNonce]);
-  const direction = c.role === "Input" ? "Render" : "Capture";
+  const input = c.role === "Input";
+  const direction = input ? "Playback In" : "Virtual Mic";
+  const value =
+    active && d.virtual_cable_id != null
+      ? "Cable " +
+        (d.virtual_cable_id + 1) +
+        (d.virtual_device_name ? " (" + name + ")" : "")
+      : "Off";
+  const summary = direction + ": " + value;
   const choose = (index: number) =>
     void act({
       Device: [
@@ -292,26 +258,36 @@ function CableControls({ c, i, renameNonce }: Props & { renameNonce: number }) {
         },
       ],
     });
-  const menu = (x: number, y: number) =>
+  const menu = async (x: number, y: number) => {
+    const slots = cableSlots(channels, c);
+    const status = await cableStatus().catch(() => undefined);
     openMenu(x, y, [
-      ...Array.from({ length: 8 }, (_, index) => ({
+      ...slots.map(({ index, label, taken, status: ownership }) => ({
         kind: "item" as const,
-        label:
-          direction +
-          " " +
-          (index + 1) +
-          (active && index === d.virtual_cable_id ? " (current)" : ""),
+        label,
+        hint:
+          ownership +
+          " · " +
+          (!status?.[index]
+            ? "Slot unknown"
+            : status[index].enabled
+              ? "Slot enabled"
+              : "Slot disabled"),
+        disabled: taken,
         action: () => choose(index),
       })),
+      { kind: "divider" },
       ...(d.virtual_cable_id != null
         ? [
             {
               kind: "item" as const,
               label: active
-                ? c.role === "Input"
-                  ? "Disable and use hardware input"
-                  : "Disable capture"
-                : "Enable cable",
+                ? "Turn off " + direction
+                : "Enable " +
+                  direction +
+                  " on Cable " +
+                  (d.virtual_cable_id + 1),
+              disabled: slots[d.virtual_cable_id]?.taken,
               action: () =>
                 void act({
                   Device: [i, { ...d, expose_as_virtual_device: !active }],
@@ -325,6 +301,7 @@ function CableControls({ c, i, renameNonce }: Props & { renameNonce: number }) {
           ]
         : []),
     ]);
+  };
   if (renaming)
     return (
       <div className="device device-rename">
@@ -339,35 +316,36 @@ function CableControls({ c, i, renameNonce }: Props & { renameNonce: number }) {
     );
   return (
     <>
-      {c.role === "Output" ? (
-        <OutputDeviceSelect c={c} i={i} />
-      ) : (
-        <InputDeviceSelect c={c} i={i} />
-      )}
+      <DeviceSelect c={c} i={i} />
       <button
         type="button"
         className="cable-btn"
         aria-pressed={active}
-        aria-label={direction + " cable for " + name}
+        aria-haspopup="menu"
+        aria-label={c.name + " " + summary}
         title={
-          direction +
-          " cable " +
-          (d.virtual_cable_id == null
-            ? "unassigned"
-            : d.virtual_cable_id + 1 + " - " + name + (active ? "" : " (off)"))
+          summary +
+          (input
+            ? " — replaces Windows input"
+            : " — sends audio to a Windows microphone independently of playback")
         }
-        onClick={(e) => menu(e.clientX, e.clientY)}
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          void menu(rect.left, rect.bottom);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          menu(e.clientX, e.clientY);
+          void menu(e.clientX, e.clientY);
         }}
       >
-        {active && d.virtual_cable_id != null ? d.virtual_cable_id + 1 : <Cable />}
+        {input ? <Cable /> : <Mic />}
+        <span className="truncate">{summary}</span>
       </button>
     </>
   );
 }
+
 function Insert({
   c,
   i,
@@ -1099,7 +1077,7 @@ export function Strip({
               {String(i + 1).padStart(2, "0")}
             </h3>
             <div className="identity-actions">
-              <CableControls c={c} i={i} renameNonce={cableRenameNonce} />
+              <SignalModeControl c={c} i={i} />
               <button
                 type="button"
                 className="pin-btn"
@@ -1132,8 +1110,8 @@ export function Strip({
               editNonce={renameNonce}
               save={(name) => act({ Rename: [i, name] })}
             />
-            <SignalModeControl c={c} i={i} />
           </div>
+          <CableControls c={c} i={i} channels={channels} renameNonce={cableRenameNonce} />
         </div>
       </header>
       <div className="routing">

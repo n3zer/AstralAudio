@@ -16,6 +16,10 @@ function icon(path: string) {
   };
 }
 export const AudioLines = icon("M3 9v6M7 4v16M11 7v10M15 2v20M19 7v10M23 10v4");
+export const Mic = icon(
+  "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6",
+);
+
 export const Cable = icon(
   "M5 3v4m5-4v4M3 7h9v3a4.5 4.5 0 0 1-9 0zM7.5 15v1a5 5 0 0 0 10 0V8m-2 0h4V3h-4z",
 );

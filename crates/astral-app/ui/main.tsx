@@ -1,4 +1,5 @@
-import { cableStatus, type CableStatus } from "./model";
+import { cableStatus } from "./model";
+import { xrunSummary } from "./xruns";
 import { createRoot } from "react-dom/client";
 import {
   memo,
@@ -57,6 +58,7 @@ import {
 } from "./menu";
 import { RoutingMatrix } from "./matrix";
 import { Strip } from "./strip";
+import { assigned } from "./routing";
 import "./style.css";
 
 type SidebarTab = "plugins" | "scenes";
@@ -388,17 +390,22 @@ function BindingsSection() {
   );
 }
 
-function CableMonitor() {
-  const [slots, setSlots] = useState<CableStatus[]>();
+function useCableMonitor(enabled: boolean) {
+  const [summary, setSummary] = useState<ReturnType<typeof xrunSummary>>();
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!enabled) {
+      setSummary(undefined);
+      setError("");
+      return;
+    }
     let closed = false;
     let timer: number;
     async function poll() {
       try {
         const next = await cableStatus();
         if (!closed) {
-          setSlots(next);
+          setSummary((previous) => xrunSummary(next, previous));
           setError("");
         }
       } catch (err) {
@@ -412,13 +419,48 @@ function CableMonitor() {
       closed = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [enabled]);
+  const reset = () => setSummary((s) => s && xrunSummary(s.slots));
+  return { summary, error, reset };
+}
+
+type CableMonitorState = ReturnType<typeof useCableMonitor>;
+
+function XrunIndicator({ summary, error, reset }: CableMonitorState) {
+  if (error) return <span title={error}>XRuns unavailable</span>;
+  if (!summary) return null;
+  const { delta, cables } = summary;
+  return (
+    <div className="row min-w-0 text-[var(--label)]">
+      <strong
+        className={delta ? "warn" : ""}
+        title="Total since first sample or reset"
+      >
+        XRuns +{delta}
+      </strong>
+      {cables && (
+        <span className="truncate" title={`Active cable totals · ${cables}`}>
+          {cables}
+        </span>
+      )}
+      <button
+        className="h-5 shrink-0"
+        onClick={reset}
+        title="Reset xrun baseline"
+      >
+        Reset
+      </button>
+    </div>
+  );
+}
+
+function CableMonitor({ summary, error }: CableMonitorState) {
   return (
     <>
       <h3>Virtual cables</h3>
       <p>
-        Assign a cable on a strip. Inputs use render audio in place of the
-        microphone. Buses and outputs feed capture.
+        Choose Playback In on an input, send it to a bus or output, and choose
+        Virtual Mic on the destination. Turn on Monitor to run the cables.
       </p>
       {error ? (
         <p>{error}</p>
@@ -429,12 +471,12 @@ function CableMonitor() {
               <th>Cable</th>
               <th>State</th>
               <th title="1 render, 2 capture, 3 both">Active flags</th>
-              <th>Heartbeat</th>
+              <th title="Only playback advances this counter">Render heartbeat</th>
               <th>XRuns</th>
             </tr>
           </thead>
           <tbody>
-            {slots?.map((s, i) => (
+            {summary?.slots.map((s, i) => (
               <tr key={i}>
                 <td>{i + 1}</td>
                 <td>{s.enabled ? "On" : "Off"}</td>
@@ -449,7 +491,13 @@ function CableMonitor() {
     </>
   );
 }
-function Settings({ close }: { close: () => void }) {
+function Settings({
+  close,
+  cables,
+}: {
+  close: () => void;
+  cables: CableMonitorState;
+}) {
   const data = useMixer().data!;
   const ref = useRef<HTMLDialogElement>(null);
   const [paths, set] = useState(data.paths);
@@ -521,7 +569,7 @@ function Settings({ close }: { close: () => void }) {
           <small>Smoothly caps output peaks and zeros NaN/Inf</small>
         </span>
       </label>
-      <CableMonitor />
+      <CableMonitor {...cables} />
       <BindingsSection />
       <h3>System folders</h3>
       <p>Scan trusted VST3 and CLAP folders only. Scanning runs native code.</p>
@@ -693,6 +741,7 @@ function LatencyReadout({
 function App() {
   const { data, error, message } = useMixer();
   const [prefs, settings] = useState(false);
+  const cables = useCableMonitor(prefs || !!data?.rate);
   const [open, browser] = useState(true);
   const [showMatrix, setShowMatrix] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("plugins");
@@ -931,7 +980,11 @@ function App() {
       </div>
       <footer>
         <span className="monitor-state" data-live={!!data.rate}>
-          {data.rate ? "Monitoring · " + data.rate + " Hz" : "Monitor off"}
+          {data.rate
+            ? "Monitoring · " + data.rate + " Hz"
+            : data.channels.some(assigned)
+              ? "Cables paused · Turn on Monitor"
+              : "Monitor off"}
         </span>
         <span
           className={error && notice ? "truncate warn flex-1" : "truncate flex-1"}
@@ -941,10 +994,11 @@ function App() {
           {notice ||
             "Drag a grip to move · Double-click or Alt+Left-Click a fader to reset"}
         </span>
+        {!!data.rate && <XrunIndicator {...cables} />}
         <LatencyReadout latency={data.latency} />
         <span>{data.channels.length} channels</span>
       </footer>
-      {prefs && <Settings close={() => settings(false)} />}
+      {prefs && <Settings cables={cables} close={() => settings(false)} />}
       <LearnOverlay />
       <ContextMenu />
     </Drags>
