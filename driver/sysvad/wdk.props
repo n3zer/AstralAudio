@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <WDKContentRoot>$([MSBuild]::Unescape($(WindowsSdkDir)))</WDKContentRoot>
+    <WDKBuildFolder>$(WindowsTargetPlatformVersion)</WDKBuildFolder>
+    <IsKernelModeToolset>true</IsKernelModeToolset>
+    <KitBuild>$(WDKContentRoot)build\$(WDKBuildFolder)</KitBuild>
+  </PropertyGroup>
+  <Import Project="$(KitBuild)\WindowsDriver.Default.props" />
+  <Import Project="$(KitBuild)\x64\WindowsKernelModeDriver\WDK.x64.WindowsKernelModeDriver.props" />
+  <Import Project="$(WDKContentRoot)DesignTime\CommonConfiguration\Neutral\WDK\$(WDKBuildFolder)\WDK.props" />
+  <Import Project="$(KitBuild)\x64\ImportAfter\WDK.x64.WindowsKernelModeDriver.Platform.props" />
+</Project>

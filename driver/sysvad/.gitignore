@@ -1,0 +1,14 @@
+**/x64/
+**/ARM64/
+**/.vs/
+*.user
+*.cer
+*.pfx
+*.sys
+*.cat
+*.pdb
+*.obj
+*.exe
+*.lib
+*.log
+*.inf

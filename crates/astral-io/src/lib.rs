@@ -1,3 +1,5 @@
+pub mod shm;
+
 use cpal::traits::{DeviceTrait, HostTrait};
 use std::ops::RangeInclusive;
 use thiserror::Error;
