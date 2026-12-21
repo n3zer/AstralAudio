@@ -64,6 +64,7 @@ protected:
     PADAPTERCOMMON                      m_pAdapterCommon;
     ULONG                               m_DeviceFlags;
     eDeviceType                         m_DeviceType;
+    ULONG                               m_CableIndex;
     PPORTEVENTS                         m_pPortEvents;
     PENDPOINT_MINIPAIR                  m_pMiniportPair;
 
@@ -123,6 +124,7 @@ public:
         :CUnknown(0),
         m_ulMaxSystemStreams(0),
         m_DeviceType(MiniportPair->DeviceType),
+        m_CableIndex(MiniportPair->CableIndex),
         m_DeviceContext(DeviceContext),
         m_DeviceMaxChannels(MiniportPair->DeviceMaxChannels),
         m_DeviceFormatsAndModes(MiniportPair->PinDeviceFormatsAndModes),

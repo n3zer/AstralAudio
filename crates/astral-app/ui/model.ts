@@ -3,7 +3,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSyncExternalStore } from "react";
 
+export interface CableStatus {
+  enabled: boolean;
+  active_flags: number;
+  heartbeat: number;
+  xrun_count: number;
+}
+export const cableStatus = () => invoke<CableStatus[]>("cable_status");
+
 export interface Device {
+  virtual_cable_id: number | null;
   expose_as_virtual_device: boolean;
   virtual_device_name: string | null;
 }

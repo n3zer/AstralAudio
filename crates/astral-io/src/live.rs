@@ -1,4 +1,6 @@
 //! Default-device monitoring. Capture and playback may use independent clocks.
+mod cables;
+pub use cables::{CableError, CableRoutes, cable_status};
 mod diagnostics;
 use astral_engine::{
     ChainError, FxChain, FxSlot,
@@ -17,6 +19,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LiveError {
+    #[error(transparent)]
+    Cable(#[from] CableError),
     #[error("no default {0} device")]
     Missing(&'static str),
     #[error("buffer size must be 1..=65536 frames")]
@@ -166,6 +170,7 @@ fn capture(data: &[f32], channels: usize, tx: &mut Producer<Frame>, stats: &Stat
 }
 
 struct Playback {
+    cables: cables::PlaybackPool,
     captures: Vec<CaptureSlot>,
     feeds: Vec<StripFeed>,
     graph: MixerGraph,
@@ -248,9 +253,11 @@ impl Playback {
                 right[..n].fill(0.);
                 strip += 1;
             }
+            self.cables.read(&mut self.graph, n);
             if self.graph.process(n).is_err() {
                 break;
             }
+            self.cables.write(&self.graph, n);
             // `chunk` starts zeroed, so buses sharing this device sum.
             for &bus in &self.outputs {
                 let Some((left, right)) = self.graph.output(bus) else {
@@ -371,6 +378,7 @@ fn configuration(ranges: impl Iterator<Item = Range>) -> Option<StreamConfig> {
 }
 
 pub struct LiveStream {
+    cables: cables::PoolControl,
     output: cpal::Stream,
     inputs: Vec<cpal::Stream>,
     sinks: Vec<cpal::Stream>,
@@ -465,6 +473,24 @@ impl LiveStream {
         sources: Vec<InputSource>,
         group_sources: Vec<InputSource>,
         output_sources: Vec<OutputSource>,
+        build: impl FnMut(u32, usize) -> Result<(MixerControl, MixerGraph), LiveError>,
+    ) -> Result<Self, LiveError> {
+        Self::start_with_cables(
+            preferred,
+            sources,
+            group_sources,
+            output_sources,
+            CableRoutes::default(),
+            build,
+        )
+    }
+
+    pub fn start_with_cables(
+        preferred: u32,
+        sources: Vec<InputSource>,
+        group_sources: Vec<InputSource>,
+        output_sources: Vec<OutputSource>,
+        routes: CableRoutes,
         mut build: impl FnMut(u32, usize) -> Result<(MixerControl, MixerGraph), LiveError>,
     ) -> Result<Self, LiveError> {
         if !(1..=65536).contains(&preferred) {
@@ -709,7 +735,10 @@ impl LiveStream {
             let (mut oe, output_errors) = RingBuffer::new(8);
             errors.push(output_errors);
             let playback_stats = Arc::clone(&stats);
+            let (mut cables, pool) = cables::pool(block);
+            cables.publish(routes, sample_rate)?;
             let mut playback = Playback {
+                cables: pool,
                 captures,
                 feeds,
                 graph,
@@ -728,6 +757,7 @@ impl LiveStream {
             )?;
             output_stream.play()?;
             Ok(Self {
+                cables,
                 inputs: input_streams,
                 output: output_stream,
                 sinks: sink_streams,

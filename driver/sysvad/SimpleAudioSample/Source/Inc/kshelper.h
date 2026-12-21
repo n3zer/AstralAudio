@@ -65,10 +65,12 @@ PropertyHandler_CpuResources
     _In_  PPCPROPERTY_REQUEST     PropertyRequest
 );
 
+class CSimpleAudioSampleHW;
+
 NTSTATUS
 PropertyHandler_Volume
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 );
@@ -76,7 +78,7 @@ PropertyHandler_Volume
 NTSTATUS
 PropertyHandler_Mute
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 );
@@ -84,7 +86,7 @@ PropertyHandler_Mute
 NTSTATUS
 PropertyHandler_PeakMeter2
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 );

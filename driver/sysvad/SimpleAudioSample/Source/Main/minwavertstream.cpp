@@ -193,6 +193,7 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
     m_pMiniport->AddRef();
+    m_CableIndex = m_pMiniport->m_CableIndex;
     if (!NT_SUCCESS(ntStatus))
     {
         return ntStatus;
@@ -1305,6 +1306,8 @@ ByteDisplacement - # of bytes to process.
 
 --*/
 {
+    const ULONG periods = m_ulNotificationsPerBuffer ? m_ulNotificationsPerBuffer : 1;
+    const ULONG periodFrames = m_ulDmaBufferSize / periods / m_pWfExt->Format.nBlockAlign;
     // After a late timer, process only the last DMA revolution.
     const ULONG skipped = ByteDisplacement > m_ulDmaBufferSize ? ByteDisplacement - m_ulDmaBufferSize : 0;
     if (skipped)
@@ -1316,7 +1319,8 @@ ByteDisplacement - # of bytes to process.
         while (discard)
         {
             const ULONG frames = min(discard, static_cast<ULONG>(sizeof(scratch)) / frameBytes);
-            read_capture_frames(scratch, frames, m_pcmBits);
+            read_capture_frames(m_CableIndex, scratch, frames, m_pcmBits,
+                                periodFrames, m_CaptureStartupRemaining);
             discard -= frames;
         }
     }
@@ -1326,7 +1330,9 @@ ByteDisplacement - # of bytes to process.
     {
         ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
 
-        read_capture_frames(m_pDmaBuffer + bufferOffset, runWrite / m_pWfExt->Format.nBlockAlign, m_pcmBits);
+        read_capture_frames(m_CableIndex, m_pDmaBuffer + bufferOffset,
+                            runWrite / m_pWfExt->Format.nBlockAlign, m_pcmBits,
+                            periodFrames, m_CaptureStartupRemaining);
 
         bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
         ByteDisplacement -= runWrite;
@@ -1358,7 +1364,7 @@ ByteDisplacement - # of bytes to process.
     while (ByteDisplacement > 0)
     {
         ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
-        write_render_frames(m_pDmaBuffer + bufferOffset, runWrite / m_pWfExt->Format.nBlockAlign, m_pcmBits);
+        write_render_frames(m_CableIndex, m_pDmaBuffer + bufferOffset, runWrite / m_pWfExt->Format.nBlockAlign, m_pcmBits);
         bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
         ByteDisplacement -= runWrite;
     }

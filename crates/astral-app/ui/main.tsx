@@ -1,3 +1,4 @@
+import { cableStatus, type CableStatus } from "./model";
 import { createRoot } from "react-dom/client";
 import {
   memo,
@@ -387,6 +388,67 @@ function BindingsSection() {
   );
 }
 
+function CableMonitor() {
+  const [slots, setSlots] = useState<CableStatus[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let closed = false;
+    let timer: number;
+    async function poll() {
+      try {
+        const next = await cableStatus();
+        if (!closed) {
+          setSlots(next);
+          setError("");
+        }
+      } catch (err) {
+        if (!closed) setError(String(err));
+      } finally {
+        if (!closed) timer = window.setTimeout(poll, 1000);
+      }
+    }
+    void poll();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
+  }, []);
+  return (
+    <>
+      <h3>Virtual cables</h3>
+      <p>
+        Assign a cable on a strip. Inputs use render audio in place of the
+        microphone. Buses and outputs feed capture.
+      </p>
+      {error ? (
+        <p>{error}</p>
+      ) : (
+        <table className="w-full text-left">
+          <thead>
+            <tr>
+              <th>Cable</th>
+              <th>State</th>
+              <th title="1 render, 2 capture, 3 both">Active flags</th>
+              <th>Heartbeat</th>
+              <th>XRuns</th>
+            </tr>
+          </thead>
+          <tbody>
+            {slots?.map((s, i) => (
+              <tr key={i}>
+                <td>{i + 1}</td>
+                <td>{s.enabled ? "On" : "Off"}</td>
+                <td>{s.active_flags}</td>
+                <td>{s.heartbeat}</td>
+                <td>{s.xrun_count}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
 function Settings({ close }: { close: () => void }) {
   const data = useMixer().data!;
   const ref = useRef<HTMLDialogElement>(null);
@@ -459,6 +521,7 @@ function Settings({ close }: { close: () => void }) {
           <small>Smoothly caps output peaks and zeros NaN/Inf</small>
         </span>
       </label>
+      <CableMonitor />
       <BindingsSection />
       <h3>System folders</h3>
       <p>Scan trusted VST3 and CLAP folders only. Scanning runs native code.</p>

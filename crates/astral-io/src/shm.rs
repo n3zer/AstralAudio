@@ -10,6 +10,8 @@ use std::sync::atomic::{
 };
 use thiserror::Error;
 
+pub mod v2;
+
 pub const MAGIC: u32 = 0x41535452;
 pub const ABI_VERSION: u32 = 1;
 pub const SAMPLE_RATE: u32 = 48000;
@@ -153,8 +155,8 @@ impl Ring<'_> {
     }
 }
 
-pub struct AstralShmServer(mapping::View);
-pub struct AstralShmClient(mapping::View);
+pub struct AstralShmServer(mapping::View<AstralShm>);
+pub struct AstralShmClient(mapping::View<AstralShm>);
 
 /// Independently sampled counters. The driver may advance between loads.
 #[derive(Debug)]
@@ -171,7 +173,7 @@ pub struct ShmSnapshot {
 /// Validate the fixed ABI v1 format without claiming the client or moving cursors.
 #[cfg(windows)]
 pub fn probe() -> Result<ShmSnapshot, ShmError> {
-    let view = mapping::observe()?;
+    let view = mapping::View::<AstralShm>::observe()?;
     let shm = view.shared();
     Ok(ShmSnapshot {
         render_write_pos: shm.render_write_pos.0.load(Acquire),
@@ -191,7 +193,7 @@ pub fn probe() -> Result<ShmSnapshot, ShmError> {
 
 impl AstralShmServer {
     pub fn create() -> Result<Self, ShmError> {
-        mapping::create().map(Self)
+        mapping::View::create().map(Self)
     }
 
     pub fn write_render_frames(&mut self, input: &[f32]) -> usize {
@@ -214,7 +216,7 @@ impl AstralShmServer {
 
 impl AstralShmClient {
     pub fn open() -> Result<Self, ShmError> {
-        mapping::open().map(Self)
+        mapping::View::open().map(Self)
     }
 
     /// Polls available render frames and zero-fills the tail. A short poll is not an xrun.
@@ -258,17 +260,21 @@ telemetry!(AstralShmClient);
 #[cfg(not(windows))]
 mod mapping {
     use super::*;
-    pub enum View {}
-    impl View {
-        pub fn shared(&self) -> &AstralShm {
-            match *self {}
+
+    pub struct View<T>(std::convert::Infallible, std::marker::PhantomData<T>);
+    impl<T> View<T> {
+        pub fn shared(&self) -> &T {
+            match self.0 {}
         }
-    }
-    pub fn create() -> Result<View, ShmError> {
-        Err(ShmError::Unsupported)
-    }
-    pub fn open() -> Result<View, ShmError> {
-        Err(ShmError::Unsupported)
+        pub fn create() -> Result<Self, ShmError> {
+            Err(ShmError::Unsupported)
+        }
+        pub fn open() -> Result<Self, ShmError> {
+            Err(ShmError::Unsupported)
+        }
+        pub fn observe() -> Result<Self, ShmError> {
+            Err(ShmError::Unsupported)
+        }
     }
 }
 
@@ -289,13 +295,59 @@ mod mapping {
     };
     use windows_sys::core::{PCWSTR, w};
 
-    // Match astral_bridge.cpp's \BaseNamedObjects section, not the simulator header macro.
-    #[cfg(not(test))]
-    const NAME: PCWSTR = w!("Global\\AstralAudio_Shm_v1");
-    #[cfg(test)]
-    const NAME: PCWSTR = w!("Local\\AstralAudio_Shm_v1_unit_test");
+    /// # Safety
+    /// The layout must fit the view, require at most page alignment, accept
+    /// any bit pattern and use atomic interior mutability for shared writes.
+    /// NAME must point to a static, NUL-terminated UTF-16 string.
+    pub(super) unsafe trait Layout {
+        const NAME: PCWSTR;
+        fn claim(&self) -> Result<(), ShmError>;
+        fn release(&self, role: u32);
+        fn initialize(&self);
+        fn validate(&self) -> Result<(), ShmError>;
+    }
 
-    pub struct View {
+    // SAFETY: repr(C), 64-byte alignment, only atomic words and padding.
+    unsafe impl Layout for AstralShm {
+        #[cfg(not(test))]
+        const NAME: PCWSTR = w!("Global\\AstralAudio_Shm_v1");
+        #[cfg(test)]
+        const NAME: PCWSTR = w!("Local\\AstralAudio_Shm_v1_unit_test");
+
+        fn claim(&self) -> Result<(), ShmError> {
+            self.active_flags
+                .0
+                .compare_exchange(SERVER, SERVER | CLIENT, AcqRel, Acquire)
+                .map(|_| ())
+                .map_err(|_| ShmError::Busy)
+        }
+        fn release(&self, role: u32) {
+            self.active_flags.0.fetch_and(!role, AcqRel);
+        }
+        fn initialize(&self) {
+            self.abi_version.store(ABI_VERSION, Release);
+            self.sample_rate.store(SAMPLE_RATE, Release);
+            self.channels.store(CHANNELS as u32, Release);
+            self.frame_capacity.store(CAPACITY as u32, Release);
+            self.active_flags.0.store(SERVER, Release);
+            // Clients can open the named section before initialization finishes.
+            self.magic.store(MAGIC, Release);
+        }
+        fn validate(&self) -> Result<(), ShmError> {
+            if self.magic.load(Acquire) != MAGIC
+                || self.abi_version.load(Acquire) != ABI_VERSION
+                || self.sample_rate.load(Acquire) != SAMPLE_RATE
+                || self.channels.load(Acquire) != CHANNELS as u32
+                || self.frame_capacity.load(Acquire) != CAPACITY as u32
+            {
+                return Err(ShmError::Incompatible);
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) struct View<T: Layout> {
+        layout: std::marker::PhantomData<T>,
         // The name disappears when the last handle closes, even with live views.
         _handle: OwnedHandle,
         address: MEMORY_MAPPED_VIEW_ADDRESS,
@@ -303,7 +355,7 @@ mod mapping {
     }
 
     // A view is process-wide. Moving the sole owner transfers its SPSC role.
-    unsafe impl Send for View {}
+    unsafe impl<T: Layout + Send> Send for View<T> {}
 
     fn mapping_error(error: std::io::Error) -> ShmError {
         match error.raw_os_error().map(|code| code as u32) {
@@ -313,7 +365,7 @@ mod mapping {
         }
     }
 
-    impl View {
+    impl<T: Layout> View<T> {
         fn map(handle: HANDLE, access: u32) -> Result<Self, ShmError> {
             if handle.is_null() {
                 return Err(mapping_error(std::io::Error::last_os_error()));
@@ -321,30 +373,31 @@ mod mapping {
             // Both callers transfer a newly created or opened handle.
             unsafe {
                 let owner = OwnedHandle::from_raw_handle(handle);
-                let address = MapViewOfFile(handle, access, 0, 0, size_of::<AstralShm>());
+                let address = MapViewOfFile(handle, access, 0, 0, size_of::<T>());
                 if address.Value.is_null() {
                     Err(mapping_error(std::io::Error::last_os_error()))
                 } else {
                     Ok(Self {
                         _handle: owner,
                         address,
+                        layout: std::marker::PhantomData,
                         role: 0,
                     })
                 }
             }
         }
 
-        pub fn shared(&self) -> &AstralShm {
+        pub fn shared(&self) -> &T {
             // Page-aligned, full-size, zero-backed view valid until Drop.
             // All mutable fields have interior mutability and accept any bits.
-            unsafe { &*self.address.Value.cast::<AstralShm>() }
+            unsafe { &*self.address.Value.cast::<T>() }
         }
     }
 
-    impl Drop for View {
+    impl<T: Layout> Drop for View<T> {
         fn drop(&mut self) {
             if self.role != 0 {
-                self.shared().active_flags.0.fetch_and(!self.role, AcqRel);
+                self.shared().release(self.role);
             }
             // Only the owning View unmaps this address.
             unsafe {
@@ -353,65 +406,47 @@ mod mapping {
         }
     }
 
-    pub fn create() -> Result<View, ShmError> {
-        // Never reset a live peer's positions or samples.
-        let handle = unsafe {
-            let handle = CreateFileMappingW(
-                INVALID_HANDLE_VALUE,
-                null(),
-                PAGE_READWRITE,
-                0,
-                size_of::<AstralShm>() as u32,
-                NAME,
-            );
-            if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(handle);
-                return Err(ShmError::Busy);
-            }
-            handle
-        };
-        let mut view = View::map(handle, FILE_MAP_WRITE)?;
-        let shm = view.shared();
-        shm.abi_version.store(ABI_VERSION, Release);
-        shm.sample_rate.store(SAMPLE_RATE, Release);
-        shm.channels.store(CHANNELS as u32, Release);
-        shm.frame_capacity.store(CAPACITY as u32, Release);
-        shm.active_flags.0.store(SERVER, Release);
-        // Clients can open the named section before initialization finishes.
-        shm.magic.store(MAGIC, Release);
-        view.role = SERVER;
-        Ok(view)
-    }
-
-    fn validated_view(access: u32) -> Result<View, ShmError> {
-        // NAME is a static, NUL-terminated UTF-16 string.
-        let view = View::map(unsafe { OpenFileMappingW(access, 0, NAME) }, access)?;
-        let shm = view.shared();
-        if shm.magic.load(Acquire) != MAGIC
-            || shm.abi_version.load(Acquire) != ABI_VERSION
-            || shm.sample_rate.load(Acquire) != SAMPLE_RATE
-            || shm.channels.load(Acquire) != CHANNELS as u32
-            || shm.frame_capacity.load(Acquire) != CAPACITY as u32
-        {
-            return Err(ShmError::Incompatible);
+    impl<T: Layout> View<T> {
+        pub fn create() -> Result<Self, ShmError> {
+            // Never reset a live peer's positions or samples.
+            let handle = unsafe {
+                let handle = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    null(),
+                    PAGE_READWRITE,
+                    0,
+                    size_of::<T>() as u32,
+                    T::NAME,
+                );
+                if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                    CloseHandle(handle);
+                    return Err(ShmError::Busy);
+                }
+                handle
+            };
+            let mut view = Self::map(handle, FILE_MAP_WRITE)?;
+            view.shared().initialize();
+            view.role = SERVER;
+            Ok(view)
         }
-        Ok(view)
-    }
 
-    pub fn observe() -> Result<View, ShmError> {
-        validated_view(FILE_MAP_READ)
-    }
+        fn validated_view(access: u32) -> Result<Self, ShmError> {
+            // NAME is a static, NUL-terminated UTF-16 string.
+            let view = Self::map(unsafe { OpenFileMappingW(access, 0, T::NAME) }, access)?;
+            view.shared().validate()?;
+            Ok(view)
+        }
 
-    pub fn open() -> Result<View, ShmError> {
-        let mut view = validated_view(FILE_MAP_WRITE)?;
-        let shm = view.shared();
-        // Acquire the prior client's final cursor updates on reconnect.
-        shm.active_flags
-            .0
-            .compare_exchange(SERVER, SERVER | CLIENT, AcqRel, Acquire)
-            .map_err(|_| ShmError::Busy)?;
-        view.role = CLIENT;
-        Ok(view)
+        pub fn observe() -> Result<Self, ShmError> {
+            Self::validated_view(FILE_MAP_READ)
+        }
+
+        pub fn open() -> Result<Self, ShmError> {
+            let mut view = Self::validated_view(FILE_MAP_WRITE)?;
+            view.shared().claim()?;
+            view.role = CLIENT;
+            Ok(view)
+        }
     }
 }
 
@@ -428,7 +463,7 @@ mod tests {
         let mut server = AstralShmServer::create()?;
         assert!(matches!(AstralShmServer::create(), Err(ShmError::Busy)));
         let shm = server.0.shared();
-        shm.abi_version.store(0, Release);
+        shm.abi_version.store(v2::ABI_VERSION, Release);
         assert!(matches!(probe(), Err(ShmError::Incompatible)));
         assert!(matches!(
             AstralShmClient::open(),

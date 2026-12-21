@@ -11,6 +11,7 @@ fn mono_capture_chunked_stereo_playback_and_xruns() -> Result<(), LiveError> {
     ui.strips[0].fader.set_gain(0.5);
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
+        cables: cables::pool(1).1,
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 48000)?,
@@ -93,6 +94,7 @@ fn mixed_rate_playback_tracks_a_fast_capture_clock() -> Result<(), LiveError> {
     )?;
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
+        cables: cables::pool(1).1,
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 44100)?,
@@ -136,6 +138,7 @@ fn missing_and_independent_strip_feeds_render_cleanly() -> Result<(), LiveError>
     )?;
     ui.route(vec![Route::new(0, 0), Route::new(1, 0)])?;
     let mut playback = Playback {
+        cables: cables::pool(1).1,
         captures: vec![CaptureSlot {
             rx: rx_a,
             converter: StereoResampler::new(48000, 48000)?,
@@ -206,6 +209,7 @@ fn group_bus_hybrid_capture_sums_with_sends_before_mode_and_fx() -> Result<(), L
         Route::between(BusId::Group(0), BusId::Output(0), SendTap::PostFader),
     ])?;
     let mut playback = Playback {
+        cables: cables::pool(1).1,
         captures: vec![
             CaptureSlot {
                 rx: rx_in,
@@ -316,6 +320,7 @@ fn multi_output_render_feeds_primary_and_sinks_and_skips_missing() -> Result<(),
     )?;
     let (sink_tx, mut sink_rx) = RingBuffer::new(4);
     let mut playback = Playback {
+        cables: cables::pool(1).1,
         captures: vec![CaptureSlot {
             rx: rx_in,
             converter: StereoResampler::new(48000, 48000)?,

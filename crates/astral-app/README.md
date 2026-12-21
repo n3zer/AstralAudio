@@ -24,5 +24,11 @@ Close it before saving, replacing or moving effects. Loading a full session stop
 monitoring. Adding a bus while monitoring restarts the stream with the new graph.
 
 The v1 session stores strips in display order. Routing uses stable numeric IDs.
-Bus and output entries also store `expose_as_virtual_device` and
-`virtual_device_name`. These fields only configure future Phase 5 endpoints.
+Each strip stores a zero-based `virtual_cable_id` separately from its local
+`virtual_device_name` alias and `expose_as_virtual_device` switch. Older sessions
+without an ID stay unassigned. Select cable 1–8 on a strip with monitoring at
+48 kHz. An enabled input replaces its hardware source with cable render audio.
+Disabling it restores the hardware source. Groups and outputs send post-fader
+audio to capture alongside normal routing. Each cable accepts one input and one
+capture owner. Use mixer sends for fan-out or summing. Settings shows live
+driver counters. Renaming an alias leaves Windows endpoint names unchanged.

@@ -29,6 +29,22 @@ AstralAudioVad_SA.CopyList=13 ; 13=Package's DriverStore directory
 AstralAudioVad.sys
 
 [AstralAudioVad_SA.AddReg]
+HKR,MediaCategories\{6ae81ff4-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray1.szPname%
+HKR,MediaCategories\{6ae81ff5-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker.szPname%
+HKR,MediaCategories\{6ae81ff6-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker2.szPname%
+HKR,MediaCategories\{6ae81ff7-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray2.szPname%
+HKR,MediaCategories\{6ae81ff8-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker3.szPname%
+HKR,MediaCategories\{6ae81ff9-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray3.szPname%
+HKR,MediaCategories\{6ae81ffa-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker4.szPname%
+HKR,MediaCategories\{6ae81ffb-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray4.szPname%
+HKR,MediaCategories\{6ae81ffc-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker5.szPname%
+HKR,MediaCategories\{6ae81ffd-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray5.szPname%
+HKR,MediaCategories\{6ae81ffe-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker6.szPname%
+HKR,MediaCategories\{6ae81fff-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray6.szPname%
+HKR,MediaCategories\{6ae82000-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker7.szPname%
+HKR,MediaCategories\{6ae82001-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray7.szPname%
+HKR,MediaCategories\{6ae82002-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologySpeaker8.szPname%
+HKR,MediaCategories\{6ae82003-203e-4fe1-88aa-f2d57775cd4a},Name,,%AstralAudioVad.TopologyMicArray8.szPname%
 HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
 HKR,,Driver,,AstralAudioVad.sys
 
@@ -93,6 +109,271 @@ HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 
 ;======================================================
+; capture interfaces: mic array (internal: front)
+;======================================================
+[AstralAudioVad.I.WaveMicArray2]
+AddReg=AstralAudioVad.I.WaveMicArray2.AddReg
+[AstralAudioVad.I.WaveMicArray2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray2.szPname%
+
+[AstralAudioVad.I.TopologyMicArray2]
+AddReg=AstralAudioVad.I.TopologyMicArray2.AddReg
+
+[AstralAudioVad.I.TopologyMicArray2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray2.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; render interfaces: speaker (internal)
+;======================================================
+[AstralAudioVad.I.WaveSpeaker2]
+AddReg=AstralAudioVad.I.WaveSpeaker2.AddReg
+
+[AstralAudioVad.I.WaveSpeaker2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker2.szPname%
+
+[AstralAudioVad.I.TopologySpeaker2]
+AddReg=AstralAudioVad.I.TopologySpeaker2.AddReg
+
+[AstralAudioVad.I.TopologySpeaker2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker2.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray3]
+AddReg=AstralAudioVad.I.WaveMicArray3.AddReg
+[AstralAudioVad.I.WaveMicArray3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray3.szPname%
+
+[AstralAudioVad.I.TopologyMicArray3]
+AddReg=AstralAudioVad.I.TopologyMicArray3.AddReg
+
+[AstralAudioVad.I.TopologyMicArray3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray3.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker3]
+AddReg=AstralAudioVad.I.WaveSpeaker3.AddReg
+
+[AstralAudioVad.I.WaveSpeaker3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker3.szPname%
+
+[AstralAudioVad.I.TopologySpeaker3]
+AddReg=AstralAudioVad.I.TopologySpeaker3.AddReg
+
+[AstralAudioVad.I.TopologySpeaker3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker3.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray4]
+AddReg=AstralAudioVad.I.WaveMicArray4.AddReg
+[AstralAudioVad.I.WaveMicArray4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray4.szPname%
+
+[AstralAudioVad.I.TopologyMicArray4]
+AddReg=AstralAudioVad.I.TopologyMicArray4.AddReg
+
+[AstralAudioVad.I.TopologyMicArray4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray4.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker4]
+AddReg=AstralAudioVad.I.WaveSpeaker4.AddReg
+
+[AstralAudioVad.I.WaveSpeaker4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker4.szPname%
+
+[AstralAudioVad.I.TopologySpeaker4]
+AddReg=AstralAudioVad.I.TopologySpeaker4.AddReg
+
+[AstralAudioVad.I.TopologySpeaker4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker4.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray5]
+AddReg=AstralAudioVad.I.WaveMicArray5.AddReg
+[AstralAudioVad.I.WaveMicArray5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray5.szPname%
+
+[AstralAudioVad.I.TopologyMicArray5]
+AddReg=AstralAudioVad.I.TopologyMicArray5.AddReg
+
+[AstralAudioVad.I.TopologyMicArray5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray5.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker5]
+AddReg=AstralAudioVad.I.WaveSpeaker5.AddReg
+
+[AstralAudioVad.I.WaveSpeaker5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker5.szPname%
+
+[AstralAudioVad.I.TopologySpeaker5]
+AddReg=AstralAudioVad.I.TopologySpeaker5.AddReg
+
+[AstralAudioVad.I.TopologySpeaker5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker5.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray6]
+AddReg=AstralAudioVad.I.WaveMicArray6.AddReg
+[AstralAudioVad.I.WaveMicArray6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray6.szPname%
+
+[AstralAudioVad.I.TopologyMicArray6]
+AddReg=AstralAudioVad.I.TopologyMicArray6.AddReg
+
+[AstralAudioVad.I.TopologyMicArray6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray6.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker6]
+AddReg=AstralAudioVad.I.WaveSpeaker6.AddReg
+
+[AstralAudioVad.I.WaveSpeaker6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker6.szPname%
+
+[AstralAudioVad.I.TopologySpeaker6]
+AddReg=AstralAudioVad.I.TopologySpeaker6.AddReg
+
+[AstralAudioVad.I.TopologySpeaker6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker6.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray7]
+AddReg=AstralAudioVad.I.WaveMicArray7.AddReg
+[AstralAudioVad.I.WaveMicArray7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray7.szPname%
+
+[AstralAudioVad.I.TopologyMicArray7]
+AddReg=AstralAudioVad.I.TopologyMicArray7.AddReg
+
+[AstralAudioVad.I.TopologyMicArray7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray7.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker7]
+AddReg=AstralAudioVad.I.WaveSpeaker7.AddReg
+
+[AstralAudioVad.I.WaveSpeaker7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker7.szPname%
+
+[AstralAudioVad.I.TopologySpeaker7]
+AddReg=AstralAudioVad.I.TopologySpeaker7.AddReg
+
+[AstralAudioVad.I.TopologySpeaker7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker7.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveMicArray8]
+AddReg=AstralAudioVad.I.WaveMicArray8.AddReg
+[AstralAudioVad.I.WaveMicArray8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveMicArray8.szPname%
+
+[AstralAudioVad.I.TopologyMicArray8]
+AddReg=AstralAudioVad.I.TopologyMicArray8.AddReg
+
+[AstralAudioVad.I.TopologyMicArray8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologyMicArray8.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[AstralAudioVad.I.WaveSpeaker8]
+AddReg=AstralAudioVad.I.WaveSpeaker8.AddReg
+
+[AstralAudioVad.I.WaveSpeaker8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.WaveSpeaker8.szPname%
+
+[AstralAudioVad.I.TopologySpeaker8]
+AddReg=AstralAudioVad.I.TopologySpeaker8.AddReg
+
+[AstralAudioVad.I.TopologySpeaker8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%AstralAudioVad.TopologySpeaker8.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
 ; AstralAudioVad_SA
 ;======================================================
 [AstralAudioVad_SA.NT]
@@ -119,6 +400,95 @@ AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray1%, AstralAudioVad.I.Wav
 AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray1%, AstralAudioVad.I.WaveMicArray1
 AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray1%, AstralAudioVad.I.TopologyMicArray1
 AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray1%, AstralAudioVad.I.TopologyMicArray1
+
+; Interfaces for speaker (internal) render endpoint.
+;
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker2%, AstralAudioVad.I.WaveSpeaker2
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker2%, AstralAudioVad.I.WaveSpeaker2
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker2%, AstralAudioVad.I.WaveSpeaker2
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker2%, AstralAudioVad.I.TopologySpeaker2
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker2%, AstralAudioVad.I.TopologySpeaker2
+
+;
+; Interfaces for microphone array 2 (internal: front) capture endpoint.
+;
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray2%, AstralAudioVad.I.WaveMicArray2
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray2%, AstralAudioVad.I.WaveMicArray2
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray2%, AstralAudioVad.I.WaveMicArray2
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray2%, AstralAudioVad.I.TopologyMicArray2
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray2%, AstralAudioVad.I.TopologyMicArray2
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker3%, AstralAudioVad.I.WaveSpeaker3
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker3%, AstralAudioVad.I.WaveSpeaker3
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker3%, AstralAudioVad.I.WaveSpeaker3
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker3%, AstralAudioVad.I.TopologySpeaker3
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker3%, AstralAudioVad.I.TopologySpeaker3
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray3%, AstralAudioVad.I.WaveMicArray3
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray3%, AstralAudioVad.I.WaveMicArray3
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray3%, AstralAudioVad.I.WaveMicArray3
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray3%, AstralAudioVad.I.TopologyMicArray3
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray3%, AstralAudioVad.I.TopologyMicArray3
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker4%, AstralAudioVad.I.WaveSpeaker4
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker4%, AstralAudioVad.I.WaveSpeaker4
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker4%, AstralAudioVad.I.WaveSpeaker4
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker4%, AstralAudioVad.I.TopologySpeaker4
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker4%, AstralAudioVad.I.TopologySpeaker4
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray4%, AstralAudioVad.I.WaveMicArray4
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray4%, AstralAudioVad.I.WaveMicArray4
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray4%, AstralAudioVad.I.WaveMicArray4
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray4%, AstralAudioVad.I.TopologyMicArray4
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray4%, AstralAudioVad.I.TopologyMicArray4
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker5%, AstralAudioVad.I.WaveSpeaker5
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker5%, AstralAudioVad.I.WaveSpeaker5
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker5%, AstralAudioVad.I.WaveSpeaker5
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker5%, AstralAudioVad.I.TopologySpeaker5
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker5%, AstralAudioVad.I.TopologySpeaker5
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray5%, AstralAudioVad.I.WaveMicArray5
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray5%, AstralAudioVad.I.WaveMicArray5
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray5%, AstralAudioVad.I.WaveMicArray5
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray5%, AstralAudioVad.I.TopologyMicArray5
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray5%, AstralAudioVad.I.TopologyMicArray5
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker6%, AstralAudioVad.I.WaveSpeaker6
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker6%, AstralAudioVad.I.WaveSpeaker6
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker6%, AstralAudioVad.I.WaveSpeaker6
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker6%, AstralAudioVad.I.TopologySpeaker6
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker6%, AstralAudioVad.I.TopologySpeaker6
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray6%, AstralAudioVad.I.WaveMicArray6
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray6%, AstralAudioVad.I.WaveMicArray6
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray6%, AstralAudioVad.I.WaveMicArray6
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray6%, AstralAudioVad.I.TopologyMicArray6
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray6%, AstralAudioVad.I.TopologyMicArray6
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker7%, AstralAudioVad.I.WaveSpeaker7
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker7%, AstralAudioVad.I.WaveSpeaker7
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker7%, AstralAudioVad.I.WaveSpeaker7
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker7%, AstralAudioVad.I.TopologySpeaker7
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker7%, AstralAudioVad.I.TopologySpeaker7
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray7%, AstralAudioVad.I.WaveMicArray7
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray7%, AstralAudioVad.I.WaveMicArray7
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray7%, AstralAudioVad.I.WaveMicArray7
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray7%, AstralAudioVad.I.TopologyMicArray7
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray7%, AstralAudioVad.I.TopologyMicArray7
+
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker8%, AstralAudioVad.I.WaveSpeaker8
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker8%, AstralAudioVad.I.WaveSpeaker8
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker8%, AstralAudioVad.I.WaveSpeaker8
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker8%, AstralAudioVad.I.TopologySpeaker8
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker8%, AstralAudioVad.I.TopologySpeaker8
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray8%, AstralAudioVad.I.WaveMicArray8
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray8%, AstralAudioVad.I.WaveMicArray8
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray8%, AstralAudioVad.I.WaveMicArray8
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray8%, AstralAudioVad.I.TopologyMicArray8
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray8%, AstralAudioVad.I.TopologyMicArray8
 
 [AstralAudioVad_SA.NT.Services]
 AddService=AstralAudioVad,0x00000002,AstralAudioVad_Service_Inst
@@ -161,6 +531,48 @@ KSNAME_TopologySpeaker="TopologySpeaker"
 KSNAME_WaveMicArray1="WaveMicArray1"
 KSNAME_TopologyMicArray1="TopologyMicArray1"
 
+KSNAME_WaveSpeaker2="WaveSpeaker2"
+KSNAME_TopologySpeaker2="TopologySpeaker2"
+
+KSNAME_WaveMicArray2="WaveMicArray2"
+KSNAME_TopologyMicArray2="TopologyMicArray2"
+
+KSNAME_WaveSpeaker3="WaveSpeaker3"
+KSNAME_TopologySpeaker3="TopologySpeaker3"
+
+KSNAME_WaveMicArray3="WaveMicArray3"
+KSNAME_TopologyMicArray3="TopologyMicArray3"
+
+KSNAME_WaveSpeaker4="WaveSpeaker4"
+KSNAME_TopologySpeaker4="TopologySpeaker4"
+
+KSNAME_WaveMicArray4="WaveMicArray4"
+KSNAME_TopologyMicArray4="TopologyMicArray4"
+
+KSNAME_WaveSpeaker5="WaveSpeaker5"
+KSNAME_TopologySpeaker5="TopologySpeaker5"
+
+KSNAME_WaveMicArray5="WaveMicArray5"
+KSNAME_TopologyMicArray5="TopologyMicArray5"
+
+KSNAME_WaveSpeaker6="WaveSpeaker6"
+KSNAME_TopologySpeaker6="TopologySpeaker6"
+
+KSNAME_WaveMicArray6="WaveMicArray6"
+KSNAME_TopologyMicArray6="TopologyMicArray6"
+
+KSNAME_WaveSpeaker7="WaveSpeaker7"
+KSNAME_TopologySpeaker7="TopologySpeaker7"
+
+KSNAME_WaveMicArray7="WaveMicArray7"
+KSNAME_TopologyMicArray7="TopologyMicArray7"
+
+KSNAME_WaveSpeaker8="WaveSpeaker8"
+KSNAME_TopologySpeaker8="TopologySpeaker8"
+
+KSNAME_WaveMicArray8="WaveMicArray8"
+KSNAME_TopologyMicArray8="TopologyMicArray8"
+
 Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
@@ -182,8 +594,50 @@ AstralAudioVad_SA.DeviceDesc="AstralAudio Virtual Audio Device"
 AstralAudioVad.SvcDesc="AstralAudio Virtual Audio Device Driver"
 
 ;; friendly names
-AstralAudioVad.WaveSpeaker.szPname="Astral Virtual Output"
-AstralAudioVad.TopologySpeaker.szPname="Astral Virtual Output"
+AstralAudioVad.WaveSpeaker.szPname="Astral Virtual Output 1"
+AstralAudioVad.TopologySpeaker.szPname="Astral Virtual Output 1"
 
-AstralAudioVad.WaveMicArray1.szPname="Astral Virtual Mic"
-AstralAudioVad.TopologyMicArray1.szPname="Astral Virtual Mic"
+AstralAudioVad.WaveMicArray1.szPname="Astral Virtual Mic 1"
+AstralAudioVad.TopologyMicArray1.szPname="Astral Virtual Mic 1"
+
+AstralAudioVad.WaveSpeaker2.szPname="Astral Virtual Output 2"
+AstralAudioVad.TopologySpeaker2.szPname="Astral Virtual Output 2"
+
+AstralAudioVad.WaveMicArray2.szPname="Astral Virtual Mic 2"
+AstralAudioVad.TopologyMicArray2.szPname="Astral Virtual Mic 2"
+
+AstralAudioVad.WaveSpeaker3.szPname="AstralAudio Virtual Cable 3"
+AstralAudioVad.TopologySpeaker3.szPname="AstralAudio Virtual Cable 3"
+
+AstralAudioVad.WaveMicArray3.szPname="AstralAudio Virtual Cable 3"
+AstralAudioVad.TopologyMicArray3.szPname="AstralAudio Virtual Cable 3"
+
+AstralAudioVad.WaveSpeaker4.szPname="AstralAudio Virtual Cable 4"
+AstralAudioVad.TopologySpeaker4.szPname="AstralAudio Virtual Cable 4"
+
+AstralAudioVad.WaveMicArray4.szPname="AstralAudio Virtual Cable 4"
+AstralAudioVad.TopologyMicArray4.szPname="AstralAudio Virtual Cable 4"
+
+AstralAudioVad.WaveSpeaker5.szPname="AstralAudio Virtual Cable 5"
+AstralAudioVad.TopologySpeaker5.szPname="AstralAudio Virtual Cable 5"
+
+AstralAudioVad.WaveMicArray5.szPname="AstralAudio Virtual Cable 5"
+AstralAudioVad.TopologyMicArray5.szPname="AstralAudio Virtual Cable 5"
+
+AstralAudioVad.WaveSpeaker6.szPname="AstralAudio Virtual Cable 6"
+AstralAudioVad.TopologySpeaker6.szPname="AstralAudio Virtual Cable 6"
+
+AstralAudioVad.WaveMicArray6.szPname="AstralAudio Virtual Cable 6"
+AstralAudioVad.TopologyMicArray6.szPname="AstralAudio Virtual Cable 6"
+
+AstralAudioVad.WaveSpeaker7.szPname="AstralAudio Virtual Cable 7"
+AstralAudioVad.TopologySpeaker7.szPname="AstralAudio Virtual Cable 7"
+
+AstralAudioVad.WaveMicArray7.szPname="AstralAudio Virtual Cable 7"
+AstralAudioVad.TopologyMicArray7.szPname="AstralAudio Virtual Cable 7"
+
+AstralAudioVad.WaveSpeaker8.szPname="AstralAudio Virtual Cable 8"
+AstralAudioVad.TopologySpeaker8.szPname="AstralAudio Virtual Cable 8"
+
+AstralAudioVad.WaveMicArray8.szPname="AstralAudio Virtual Cable 8"
+AstralAudioVad.TopologyMicArray8.szPname="AstralAudio Virtual Cable 8"

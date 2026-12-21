@@ -577,14 +577,11 @@ impl Console {
             }
             Action::Device(i, mut d) => {
                 let c = &s.channels[i];
-                if c.role == Role::Input {
-                    return Err("Inputs cannot be virtual outputs".into());
-                }
                 d.virtual_device_name = d.virtual_device_name.filter(|v| !v.trim().is_empty());
                 if d.expose_as_virtual_device && d.virtual_device_name.is_none() {
                     d.virtual_device_name = Some(c.name.clone());
                 }
-                self.audio.devices.insert(c.id, d);
+                self.audio.set_device(s, c.id, d)?;
             }
             Action::Fader(i, j, gain, mute) => {
                 let gain = gain.clamp(0., 2.);
@@ -1202,6 +1199,14 @@ fn change(app: AppHandle, action: Action) -> Reply {
     result
 }
 #[tauri::command]
+fn cable_status() -> std::result::Result<Vec<Value>, String> {
+    let slots = astral_io::live::cable_status().map_err(|e| e.to_string())?;
+    Ok(slots.iter().map(|s|json!({
+        "enabled":s.enabled, "active_flags":s.active_flags, "heartbeat":s.heartbeat, "xrun_count":s.xrun_count
+    })).collect())
+}
+
+#[tauri::command]
 fn list_input_devices() -> std::result::Result<Vec<Value>, String> {
     let devices = astral_io::input_devices().map_err(|e| e.to_string())?;
     Ok(devices
@@ -1578,6 +1583,7 @@ pub fn run(start_minimized: bool) -> Result {
             get_state_snapshot,
             get_autostart,
             set_autostart,
+            cable_status,
             list_input_devices,
             set_channel_input,
             list_output_devices,
@@ -2023,6 +2029,7 @@ mod tests {
         c.audio.devices.insert(
             1,
             Device {
+                virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: Some("Stale".into()),
             },
@@ -2168,6 +2175,7 @@ mod tests {
         c.apply(Action::Device(
             2,
             Device {
+                virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: None,
             },
@@ -2175,6 +2183,7 @@ mod tests {
         c.apply(Action::Device(
             1,
             Device {
+                virtual_cable_id: None,
                 expose_as_virtual_device: true,
                 virtual_device_name: Some("Discord Mic".into()),
             },
@@ -2191,6 +2200,42 @@ mod tests {
         let mut reopened = offline();
         reopened.apply(Action::File(path.clone(), None))?;
         assert_eq!(c.snapshot(), reopened.snapshot());
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cable_identity_survives_alias_edits_and_conflicts_are_atomic() -> Result {
+        let mut c = offline();
+        let device = |index, name: &str| Device {
+            virtual_cable_id: Some(index),
+            virtual_device_name: Some(name.into()),
+            expose_as_virtual_device: true,
+        };
+        c.apply(Action::Device(0, device(7, "Player")))?;
+        c.apply(Action::Device(1, device(7, "Stream")))?;
+        c.apply(Action::Device(1, device(7, "Broadcast")))?;
+        c.apply(Action::Rename(1, "New bus".into()))?;
+        c.apply(Action::Device(2, device(0, "Monitor")))?;
+        let before = c.snapshot();
+        assert!(c.apply(Action::Device(2, device(7, "Conflict"))).is_err());
+        assert!(c.apply(Action::Device(2, device(8, "Invalid"))).is_err());
+        assert_eq!(c.snapshot(), before);
+        let path = std::env::temp_dir().join(format!("cable-{}.astral", std::process::id()));
+        c.audio.save(&c.session, &path)?;
+        let (session, audio) = restore_session(&path, &[]);
+        assert_eq!(session, c.session);
+        assert_eq!(audio.devices[&1].virtual_cable_id, Some(7));
+        assert_eq!(audio.devices[&2].virtual_cable_id, Some(7));
+        assert_eq!(
+            audio.devices[&2].virtual_device_name.as_deref(),
+            Some("Broadcast")
+        );
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        bad["channels"][2]["virtual_cable_id"] = json!(7);
+        std::fs::write(&path, serde_json::to_vec(&bad)?)?;
+        assert!(c.audio.load(&mut c.session, None, &path, &[]).is_err());
+        assert_eq!(c.snapshot(), before);
         std::fs::remove_file(path)?;
         Ok(())
     }

@@ -14,6 +14,7 @@ Abstract:
 
 #ifndef _SIMPLEAUDIOSAMPLE_BASETOPO_H_
 #define _SIMPLEAUDIOSAMPLE_BASETOPO_H_
+#include "../Utilities/hw.h"
 
 //=============================================================================
 // Classes
@@ -26,6 +27,8 @@ Abstract:
 class CMiniportTopologySimpleAudioSample
 {
   protected:
+    // KS node IDs are local to each topology, including opposite directions.
+    CSimpleAudioSampleHW        m_Hardware;
     PADAPTERCOMMON              m_AdapterCommon;        // Adapter common object.
     PPCFILTER_DESCRIPTOR        m_FilterDescriptor;     // Filter descriptor.
     PPORTEVENTS                 m_PortEvents;           // Event interface.

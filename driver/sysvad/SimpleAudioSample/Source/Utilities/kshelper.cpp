@@ -12,6 +12,7 @@ Abstract:
 --*/
 
 #include "definitions.h"
+#include "hw.h"
 
 //4127: conditional expression is constant
 #pragma warning (disable : 4127)
@@ -662,7 +663,7 @@ Return Value:
 NTSTATUS
 PropertyHandler_Volume
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 )
@@ -674,7 +675,7 @@ Routine Description:
 
 Arguments:
 
-  AdapterCommon - interface to the common adapter object.
+  Hardware - mixer for this topology.
 
   PropertyRequest - property request structure.
 
@@ -722,7 +723,7 @@ Return Value:
             else if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
             {
                 *plVolume =
-                    AdapterCommon->MixerVolumeRead
+                    Hardware->GetMixerVolume
                     (
                         PropertyRequest->Node,
                         ulChannel == ALL_CHANNELS_ID ? 0 : ulChannel
@@ -735,7 +736,7 @@ Return Value:
                 {
                     for (ULONG i=0; i<ulChannel; ++i)
                     {
-                        AdapterCommon->MixerVolumeWrite
+                        Hardware->SetMixerVolume
                         (
                             PropertyRequest->Node,
                             i,
@@ -745,7 +746,7 @@ Return Value:
                 }
                 else
                 {
-                    AdapterCommon->MixerVolumeWrite
+                    Hardware->SetMixerVolume
                     (
                         PropertyRequest->Node,
                         ulChannel,
@@ -769,7 +770,7 @@ Return Value:
 NTSTATUS
 PropertyHandler_Mute
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 )
@@ -781,7 +782,7 @@ Routine Description:
 
 Arguments:
 
-  AdapterCommon - interface to the common adapter object.
+  Hardware - mixer for this topology.
 
   PropertyRequest - property request structure.
 
@@ -829,7 +830,7 @@ Return Value:
             else if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
             {
                 *pfMute =
-                    AdapterCommon->MixerMuteRead
+                    Hardware->GetMixerMute
                     (
                         PropertyRequest->Node,
                         ulChannel == ALL_CHANNELS_ID ? 0 : ulChannel
@@ -842,7 +843,7 @@ Return Value:
                 {
                     for (ULONG i=0; i<ulChannel; ++i)
                     {
-                        AdapterCommon->MixerMuteWrite
+                        Hardware->SetMixerMute
                         (
                             PropertyRequest->Node,
                             i,
@@ -852,7 +853,7 @@ Return Value:
                 }
                 else
                 {
-                    AdapterCommon->MixerMuteWrite
+                    Hardware->SetMixerMute
                     (
                         PropertyRequest->Node,
                         ulChannel,
@@ -876,7 +877,7 @@ Return Value:
 NTSTATUS
 PropertyHandler_PeakMeter2
 (
-    _In_  PADAPTERCOMMON        AdapterCommon,
+    _In_  CSimpleAudioSampleHW* Hardware,
     _In_  PPCPROPERTY_REQUEST   PropertyRequest,
     _In_  ULONG                 MaxChannels
 )
@@ -888,7 +889,7 @@ Routine Description:
 
 Arguments:
 
-  AdapterCommon - interface to the common adapter object.
+  Hardware - mixer for this topology.
 
   PropertyRequest - property request structure.
 
@@ -937,7 +938,7 @@ Return Value:
             {
                 *plSample =
                     PEAKMETER_NORMALIZE_IN_RANGE(
-                        AdapterCommon->MixerPeakMeterRead
+                        Hardware->GetMixerPeakMeter
                         (
                             PropertyRequest->Node,
                             ulChannel == ALL_CHANNELS_ID ? 0 : ulChannel

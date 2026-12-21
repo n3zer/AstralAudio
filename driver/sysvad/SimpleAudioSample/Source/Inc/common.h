@@ -202,6 +202,7 @@ typedef struct _SIMPLEAUDIOSAMPLE_DEVPROPERTY {
 typedef struct _ENDPOINT_MINIPAIR
 {
     eDeviceType                     DeviceType;
+    ULONG                           CableIndex;
 
     // Topology miniport.
     PWSTR                           TopoName;               // make sure this or the template name matches with SIMPLEAUDIOSAMPLE.<TopoName>.szPname in the inf's [Strings] section
@@ -272,92 +273,6 @@ DECLARE_INTERFACE_(IAdapterCommon, IUnknown)
     (
         THIS_
         _In_ PSERVICEGROUP        ServiceGroup
-    ) PURE;
-
-    STDMETHOD_(BOOL,            bDevSpecificRead)
-    (
-        THIS_
-    ) PURE;
-
-    STDMETHOD_(VOID,            bDevSpecificWrite)
-    (
-        THIS_
-        _In_  BOOL                bDevSpecific
-    );
-
-    STDMETHOD_(INT,             iDevSpecificRead)
-    (
-        THIS_
-    ) PURE;
-
-    STDMETHOD_(VOID,            iDevSpecificWrite)
-    (
-        THIS_
-        _In_  INT                 iDevSpecific
-    );
-
-    STDMETHOD_(UINT,            uiDevSpecificRead)
-    (
-        THIS_
-    ) PURE;
-
-    STDMETHOD_(VOID,            uiDevSpecificWrite)
-    (
-        THIS_
-        _In_  UINT                uiDevSpecific
-    );
-
-    STDMETHOD_(BOOL,            MixerMuteRead)
-    (
-        THIS_
-        _In_  ULONG               Index,
-        _In_  ULONG               Channel
-    ) PURE;
-
-    STDMETHOD_(VOID,            MixerMuteWrite)
-    (
-        THIS_
-        _In_  ULONG               Index,
-        _In_  ULONG               Channel,
-        _In_  BOOL                Value
-    );
-
-    STDMETHOD_(ULONG,           MixerMuxRead)
-    (
-        THIS
-    );
-
-    STDMETHOD_(VOID,            MixerMuxWrite)
-    (
-        THIS_
-        _In_  ULONG               Index
-    );
-
-    STDMETHOD_(LONG,            MixerVolumeRead)
-    (
-        THIS_
-        _In_  ULONG               Index,
-        _In_  ULONG               Channel
-    ) PURE;
-
-    STDMETHOD_(VOID,            MixerVolumeWrite)
-    (
-        THIS_
-        _In_  ULONG               Index,
-        _In_  ULONG               Channel,
-        _In_  LONG                Value
-    ) PURE;
-
-    STDMETHOD_(LONG,            MixerPeakMeterRead)
-    (
-        THIS_
-        _In_  ULONG               Index,
-        _In_  ULONG               Channel
-    ) PURE;
-
-    STDMETHOD_(VOID,            MixerReset)
-    (
-        THIS
     ) PURE;
 
     STDMETHOD_(NTSTATUS,        WriteEtwEvent)

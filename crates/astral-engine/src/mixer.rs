@@ -544,9 +544,12 @@ impl MixerGraph {
     }
 
     pub fn output(&self, bus: usize) -> Option<(&[f32], &[f32])> {
-        let node = self
-            .nodes
-            .get(self.layout.index(BusId::Output(bus).into()).ok()?)?;
+        self.bus_output(BusId::Output(bus))
+    }
+
+    /// Post-fader samples from the last successful block.
+    pub fn bus_output(&self, bus: BusId) -> Option<(&[f32], &[f32])> {
+        let node = self.nodes.get(self.layout.index(bus.into()).ok()?)?;
         Some((&node.left[..self.rendered], &node.right[..self.rendered]))
     }
 

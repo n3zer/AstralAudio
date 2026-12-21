@@ -87,7 +87,7 @@ function Inline({
     <input
       className="name"
       name={
-        label === "Windows device name" ? "windowsDeviceName" : "channelName"
+        label === "Cable alias" ? "windowsDeviceName" : "channelName"
       }
       aria-label={label}
       value={draft}
@@ -272,27 +272,64 @@ function OutputDeviceSelect({ c, i }: Props) {
   );
 }
 
-// Output header: device selector plus a compact virtual-cable toggle. Renaming the
-// Windows device swaps both for an inline field so the strip width never changes.
-function OutputControls({
-  c,
-  i,
-  renameNonce,
-}: Props & { renameNonce: number }) {
+function CableControls({ c, i, renameNonce }: Props & { renameNonce: number }) {
   const [renaming, setRenaming] = useState(false);
   const d = c.device;
-  const active = d.expose_as_virtual_device;
+  const active = d.expose_as_virtual_device && d.virtual_cable_id != null;
   const name = d.virtual_device_name || c.name;
   useEffect(() => {
-    if (renameNonce > 0 && active) setRenaming(true);
-  }, [renameNonce, active]);
-  const toggle = () =>
-    void act({ Device: [i, { ...d, expose_as_virtual_device: !active }] });
+    if (renameNonce > 0) setRenaming(true);
+  }, [renameNonce]);
+  const direction = c.role === "Input" ? "Render" : "Capture";
+  const choose = (index: number) =>
+    void act({
+      Device: [
+        i,
+        {
+          ...d,
+          virtual_cable_id: index,
+          expose_as_virtual_device: true,
+        },
+      ],
+    });
+  const menu = (x: number, y: number) =>
+    openMenu(x, y, [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        kind: "item" as const,
+        label:
+          direction +
+          " " +
+          (index + 1) +
+          (active && index === d.virtual_cable_id ? " (current)" : ""),
+        action: () => choose(index),
+      })),
+      ...(d.virtual_cable_id != null
+        ? [
+            {
+              kind: "item" as const,
+              label: active
+                ? c.role === "Input"
+                  ? "Disable and use hardware input"
+                  : "Disable capture"
+                : "Enable cable",
+              action: () =>
+                void act({
+                  Device: [i, { ...d, expose_as_virtual_device: !active }],
+                }),
+            },
+            {
+              kind: "item" as const,
+              label: "Rename cable alias...",
+              action: () => setRenaming(true),
+            },
+          ]
+        : []),
+    ]);
   if (renaming)
     return (
       <div className="device device-rename">
         <Inline
-          label="Windows device name"
+          label="Cable alias"
           value={name}
           editing
           onDone={() => setRenaming(false)}
@@ -302,39 +339,31 @@ function OutputControls({
     );
   return (
     <>
-      <OutputDeviceSelect c={c} i={i} />
+      {c.role === "Output" ? (
+        <OutputDeviceSelect c={c} i={i} />
+      ) : (
+        <InputDeviceSelect c={c} i={i} />
+      )}
       <button
         type="button"
         className="cable-btn"
         aria-pressed={active}
-        aria-label={active ? "Virtual cable: " + name : "Virtual cable"}
+        aria-label={direction + " cable for " + name}
         title={
-          (active ? "Virtual cable · " + name : "Virtual cable") +
-          "\nWindows device naming only. Driver arriving in Phase 5.\nRight-click to rename."
+          direction +
+          " cable " +
+          (d.virtual_cable_id == null
+            ? "unassigned"
+            : d.virtual_cable_id + 1 + " - " + name + (active ? "" : " (off)"))
         }
-        onClick={toggle}
+        onClick={(e) => menu(e.clientX, e.clientY)}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          openMenu(e.clientX, e.clientY, [
-            {
-              kind: "item",
-              label: active ? "Disable virtual cable" : "Enable virtual cable",
-              action: toggle,
-            },
-            ...(active
-              ? [
-                  {
-                    kind: "item" as const,
-                    label: "Rename Windows device…",
-                    action: () => setRenaming(true),
-                  },
-                ]
-              : []),
-          ]);
+          menu(e.clientX, e.clientY);
         }}
       >
-        <Cable />
+        {active && d.virtual_cable_id != null ? d.virtual_cable_id + 1 : <Cable />}
       </button>
     </>
   );
@@ -1005,11 +1034,11 @@ export function Strip({
         label: c.pinned_right ? "Unpin from Right" : "Pin to Right",
         action: () => void act({ Pin: [i, !c.pinned_right] }),
       },
-      ...(c.role === "Output" && c.device.expose_as_virtual_device
+      ...(c.device.virtual_cable_id != null && c.device.expose_as_virtual_device
         ? [
             {
               kind: "item" as const,
-              label: "Rename Windows Device…",
+              label: "Rename cable alias…",
               action: () => setCableRenameNonce((n) => n + 1),
             },
           ]
@@ -1070,11 +1099,7 @@ export function Strip({
               {String(i + 1).padStart(2, "0")}
             </h3>
             <div className="identity-actions">
-              {c.role === "Output" ? (
-                <OutputControls c={c} i={i} renameNonce={cableRenameNonce} />
-              ) : (
-                <InputDeviceSelect c={c} i={i} />
-              )}
+              <CableControls c={c} i={i} renameNonce={cableRenameNonce} />
               <button
                 type="button"
                 className="pin-btn"

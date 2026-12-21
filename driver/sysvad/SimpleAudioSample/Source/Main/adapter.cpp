@@ -165,6 +165,7 @@ Return Value:
     //
     // Tell the class driver to initialize the driver.
     //
+    InitializeCableEndpoints();
     ntStatus =  PcInitializeAdapterDriver(DriverObject,
                                           RegistryPathName,
                                           (PDRIVER_ADD_DEVICE)AddDevice);

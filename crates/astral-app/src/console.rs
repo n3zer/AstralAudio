@@ -1,6 +1,6 @@
 use crate::chain::{Editor, instantiate};
 use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
-use astral_io::live::{InputSource, LiveError, LiveStream, OutputSource};
+use astral_io::live::{CableRoutes, InputSource, LiveError, LiveStream, OutputSource};
 use astral_plugin_host::{PluginInfo, preset::*};
 use std::{
     collections::{HashMap, HashSet},
@@ -264,6 +264,35 @@ impl Audio {
         self.sends = handles;
         Ok(())
     }
+    fn cable_routes(
+        &self,
+        session: &SessionPreset,
+        change: Option<(u32, &Device)>,
+    ) -> Result<CableRoutes> {
+        let mut routes = CableRoutes::default();
+        for c in &session.channels {
+            let device = change
+                .filter(|(id, _)| *id == c.id)
+                .map(|(_, d)| d)
+                .or_else(|| self.devices.get(&c.id));
+            if let Some(d) = device
+                && let Some(index) = d.virtual_cable_id
+            {
+                routes.bind(index, node(session, c), d.expose_as_virtual_device)?;
+            }
+        }
+        Ok(routes)
+    }
+
+    pub fn set_device(&mut self, session: &SessionPreset, id: u32, device: Device) -> Result {
+        let routes = self.cable_routes(session, Some((id, &device)))?;
+        if let Some(stream) = &mut self.live {
+            stream.route_cables(routes)?;
+        }
+        self.devices.insert(id, device);
+        Ok(())
+    }
+
     pub fn start(&mut self, session: &mut SessionPreset) -> Result {
         let routes = routes(session)?;
         self.sends = send_handles(session, &routes);
@@ -295,11 +324,12 @@ impl Audio {
             .iter()
             .map(|c| channel_output_source(c.role, c.output_device.as_deref()))
             .collect();
-        let stream = LiveStream::start_with_outputs(
+        let stream = LiveStream::start_with_cables(
             BLOCK,
             input_sources,
             group_sources,
             output_sources,
+            self.cable_routes(session, None)?,
             |rate, n| {
                 self.slots.clear();
                 let mut chains = |role| {
@@ -545,9 +575,9 @@ impl Audio {
             .channels
             .iter()
             .zip(extra.channels)
-            .filter(|(c, _)| c.role != Role::Input)
             .map(|(c, d)| (c.id, d))
             .collect();
+        audio.cable_routes(&next, None)?;
         // Validate the replacement before touching the active audio stream.
         let was_live = if let Some(stream) = self.live.take() {
             stream.stop()?;
@@ -673,6 +703,7 @@ mod tests {
 #[serde(default)]
 pub struct Device {
     pub expose_as_virtual_device: bool,
+    pub virtual_cable_id: Option<u8>,
     pub virtual_device_name: Option<String>,
 }
 #[derive(serde::Deserialize)]
@@ -722,11 +753,9 @@ impl Audio {
     pub fn encode_session(&self, session: &SessionPreset) -> Result<Vec<u8>> {
         let mut data = serde_json::to_value(session)?;
         for (i, c) in session.channels.iter().enumerate() {
-            if c.role == Role::Input {
-                continue;
-            }
             let d = self.devices.get(&c.id).cloned().unwrap_or_default();
             data["channels"][i]["expose_as_virtual_device"] = d.expose_as_virtual_device.into();
+            data["channels"][i]["virtual_cable_id"] = d.virtual_cable_id.into();
             data["channels"][i]["virtual_device_name"] = d.virtual_device_name.into();
         }
         Ok(serde_json::to_vec_pretty(&data)?)

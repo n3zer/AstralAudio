@@ -13,6 +13,7 @@ Abstract:
 
 #ifndef _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
 #define _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
+#include <stdint.h>
 
 
 //
@@ -106,6 +107,8 @@ protected:
     PWAVEFORMATEXTENSIBLE       m_pWfExt;
     ULONG                       m_ulContentId;
     unsigned                    m_pcmBits;
+    ULONG                       m_CableIndex;
+    uint32_t                    m_CaptureStartupRemaining = 0;
     volatile LONG               m_copyProtected;
     GUID                        m_SignalProcessingMode;
     BOOLEAN                     m_bEoSReceived;

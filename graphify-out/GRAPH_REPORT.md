@@ -1,345 +1,564 @@
 # Graph Report - AstralAudio  (2026-12-21)
 
 ## Corpus Check
-- 16 files · ~47,656 words
+- 90 files · ~86,985 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1481 nodes · 3320 edges · 62 communities (51 shown, 11 thin omitted)
-- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 156 edges (avg confidence: 0.75)
+- 2210 nodes · 4649 edges · 114 communities (94 shown, 20 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 263 edges (avg confidence: 0.77)
 - Token cost: 0 input · 0 output
 
 ## Community Hubs (Navigation)
-- Live Stream Capture & Config
-- VST3 Parameter Edits & Buffers
-- Engine AudioPlugin & FxSlot
-- Console Chain & Session
-- CLAP Errors & Scene Storage
-- Chain Preset Serialization
-- App Mixer Commands
-- App Bindings & MIDI Actions
-- Audio Device Enumeration
-- Engine Mixer Channel Modes
-- UI Routing Components
-- App Tray & Command Handlers
-- UI Bindings & Learn Overlay
-- Windows Hotkeys & Bindings IPC
-- Workspace Crates & Guidelines
-- Stereo Resampler & Tests
-- UI npm Dependencies
-- CLAP Host Processor
-- App Entry & Live Plugin
-- UI Icons
-- Engine Mixer Tests
-- Bindings Store Persistence
-- UI Scenes & Mixer Actions
-- Plugin Host Architecture Docs
-- VST3 Window Procedures
-- VST3 Instance & Tests
-- VST3 Mirror & Editor Tests
-- VST3 Attribute Access
-- Windows Autostart Helpers
-- Console Scene & Insert Actions
-- VST3 Instance & Editor
-- Stream Capture & Restore
-- CLAP Plugin Lifecycle
-- Plugin Format Loaders
-- Mixer Control & Safety Limiter
-- Mixer Graph Node Types
-- VST3 Editor Window
-- UI Context Menu
-- CLAP Editor API Config
-- VST3 Host Parameter Edits
-- VST3 Message Attributes
-- Engine Diagnostics Counters
-- App Behavior Documentation
-- CLAP Editor State & Hotkeys
-- MIDI Input Manager
-- Mixer Graph Identifiers
-- Mixer Plan & Sends
-- UI Strip Drag & Drop
-- UI Routing Matrix
-- Plugin Host Loaders & Chain
-- Engine Plugin Traits & Capture
-- UI TypeScript Config
-- CLAP Host Handlers
-- MIDI Mapping & Safety Limiter
-- MIDI Message Parsing
-- Delay Line & PDC
-- VST3 Error Types
-- Hotkey Manager
-- CLAP Plugin Parameters
-- Workspace Crate Roots
-- Plugin Safety & Routing Docs
+- Minwavertstream CMiniportWaveRTStream GetSignalProcessingMode
+- App Console ChannelMode ChannelPreset
+- Hw MixerReset UINT
+- App Mixer AddBus AddInput
+- App Model Modelts Act
+- Minwavert Acquireslock PADAPTERCOMMON
+- App Mixer AppHandle Cancelbindinglearn
+- Astral Bridge NTSTATUS Assert
+- Plugin Host Mirror AtomicU64 AtomicU8
+- Plugin Host Module MODE SAMPLE
+- Minwavertstream GetPositions GetPresentationPosition
+- Engine Mixer Astralenginesrcmixerrs ChannelMode
+- Plugin Host Edits Arc Editsrs
+- Io Shared Memory Acqrel Acquire
+- App Entry Handle Iconstsx
+- Io Library Formats Name
+- App Mixer Checkmenuitembuilder Astralappsrcmixerrs
+- App Strip Refresh useDropSide
+- Basetopo AddEventToEventList DataRangeIntersection
+- App Bindings Cvoid Callbackfunction
+- Engine Tests Output MixerGraph
+- Plugin Host Preset Presetrs ChainPreset
+- Plugin Host Instance Drop Controller
+- Mintopo In Astralformatsh
+- Micarraytopo In Inopt
+- Engine Swap New Process
+- App Package Packagejson Dependencies
+- Io Shm Loopback Probe Main
+- App Mixer Deletescene Listscenes
+- Plugin Host Scanner PluginFormat Btreeset
+- Minwavertstream Unpublished Skipped
+- Plugin Host Clap Audioportinfobuffer Clapaudiobuffer
+- Plugin Host Instance ComWrapper New
+- App Bindings Binding BindingsStore
+- Engine Tests Prepare Latencysamples
+- Common DEVICEPOWERSTATE CAdapterCommon
+- App Entry AtomicBool Audiodevice
+- Plugin Host Clap Getstate Openeditor
+- Common ENDPOINTMINIPAIR DeviceFlags
+- Minwavert IsFormatSupported StreamClosed
+- Plugin Host Window Adjustwindowrectexfordpi Windowrs
+- Io Live BufferSize BuildStreamError
+- Common CacheSubdevice ConnectTopologies
+- App Menu Menutsx closeMenu
+- Engine Library Latencysamples Reset
+- Plugin Host Library Load Format
+- Plugin Host Message Attributes Get
+- Plugin Host Module Cchar Modulers
+- App Autostart Autostartrs Isenabled
+- Engine Mixer Item Layout
+- Definitions Definitionsh CONNECTIONTYPE
+- Common Commoncpp bDevSpecificRead
+- Plugin Host Editor AtomicPtr Vst3Editorrs
+- Common Commonh ENDPOINTMINIPAIR
+- Mintopo Mintopocpp CMiniportTopologyInit
+- Plugin Host Stream Streamrs Capture
+- Plugin Host Message Messagers
+- Io Diagnostics Read AtomicI32
+- Io Live Counter Livers
+- App Matrix useTarget Power
+- Io Live InputSource Default
+- Io Shared Memory Create Render
+- Plugin Host Clap ClapPlugin Drop
+- Kshelper Kshelpercpp In
+- App Chain Run Chainpreset
+- Engine Mixer BusId Group
+- Plugin Host Preset Load Save
+- Definitions DECLAREINTERFACE PDEVICEOBJECT
+- Minwavert IsBridgePin IsSystemCapturePin
+- Plugin Host Readmemd CLAP and VST3 Hosting FxSlot
+- Io Live FeedTarget Group
+- Io Shared Memory AstralShm Capture
+- App Bindings Formatmidilabel Midicctofader
+- App Drag Dragtsx ChainDragContext
+- Plugin Host Clap Declareextensions
+- Packagevcxproj Filters Inc
+- App Bindings Miditriggermatches MidiCallback
+- App Tsconfig Tsconfigjson compilerOptions
+- Engine Plan Node Planrs
+- Engine Resample Resamplers Cubic
+- Io Shared Memory Mappingerror HANDLE
+- Plugin Host Clap Activate Load
+- Common DEVPROPKEY DEVPROPTYPE
+- Newdelete NewDeleteh NewDeletecpp
+- Common LISTENTRY MINIPAIRUNKNOWN
+- Minwavertstream CMiniportWaveRT Minwavertstreamh
+- Readmemd
+- App Bindings HotkeyCallback HotkeyManager
+- Plugin Host Scanner Settings Settingsandindex
+- Io Live Bestconfig Configuration
+- Plugin Host Module Vst3Error Call
+- Readmemd Buildps1 RequireFile
+- Minwavert CMiniportWaveRT GetSystemPinId
+- Engine Delay Delayrs DEFAULTMAXPDC
+- App Readmemd Tauri Launch Mode WebView and Tray Lifecycle
+- Plugin Host Module AudioBusBuffers Buffers
+- App Mixer Drag Channel
+- Engine Tests Latent Latencysamples
+- Common GUID MODEANDDEFAULTFORMAT
+- App Bindings Listmidiinputs Configure
+- Minwavert CMiniportWaveRTStream Minwaverth
+- App Cargo Astralapp Astralengine
+- Plugin Host Preset Resolution Found
+- Minwavert CMiniportWaveRTGetModes Inout
+- Plugin Host Readmemd
+- Plugin Host Readmemd
+- Agentsmd
+- App Readmemd
 
 ## God Nodes (most connected - your core abstractions)
-1. `locked()` - 37 edges
-2. `Action` - 34 edges
-3. `fail()` - 31 edges
-4. `LiveError` - 30 edges
-5. `Vst3Plugin` - 30 edges
-6. `App()` - 29 edges
-7. `Strip()` - 29 edges
-8. `Instance` - 27 edges
-9. `ClapPlugin` - 27 edges
-10. `Console` - 27 edges
+1. `CMiniportWaveRTStream` - 86 edges
+2. `CMiniportWaveRT` - 80 edges
+3. `CAdapterCommon` - 57 edges
+4. `locked()` - 37 edges
+5. `CSimpleAudioSampleHW` - 37 edges
+6. `Action` - 33 edges
+7. `LiveError` - 30 edges
+8. `Vst3Plugin` - 29 edges
+9. `_ENDPOINT_MINIPAIR` - 29 edges
+10. `ClapError` - 28 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `sink_playback_resamples_and_silences_on_starvation()` --references--> `LiveError`  [INFERRED]
-  crates/astral-io/src/live/tests.rs → crates/astral-io/src/live.rs
-- `Vst3Editor` --references--> `Edits`  [INFERRED]
-  crates/astral-plugin-host/src/vst3/mod.rs → crates/astral-plugin-host/src/vst3/edits.rs
-- `Host` --references--> `Requests`  [INFERRED]
-  crates/astral-plugin-host/src/clap.rs → crates/astral-plugin-host/src/clap/editor.rs
-- `Vst3Editor` --references--> `Feed`  [INFERRED]
-  crates/astral-plugin-host/src/vst3/mod.rs → crates/astral-plugin-host/src/vst3/mirror.rs
-- `Vst3Plugin` --references--> `Tap`  [INFERRED]
-  crates/astral-plugin-host/src/vst3/mod.rs → crates/astral-plugin-host/src/vst3/mirror.rs
+- `Crate Dependency Direction (astral-app to astral-io, astral-plugin-host, astral-engine)` --conceptually_related_to--> `CLAP and VST3 Hosting`  [INFERRED]
+  AGENTS.md → crates/astral-plugin-host/README.md
+- `Virtual Device Session Fields (expose_as_virtual_device, virtual_device_name)` --conceptually_related_to--> `AstralAudio Stage 5 Virtual Audio Driver (AstralAudioVad, ROOT\ASTRALAUDIO_VAD)`  [INFERRED]
+  crates/astral-app/README.md → driver/sysvad/README.md
+- `Real-Time Audio Safety (Zero Exceptions)` --conceptually_related_to--> `CLAP Stereo Paired Ports and Scratch Space`  [INFERRED]
+  AGENTS.md → crates/astral-plugin-host/README.md
+- `Real-Time Audio Safety (Zero Exceptions)` --conceptually_related_to--> `Shared failure_flag and Infallible Engine prepare`  [INFERRED]
+  AGENTS.md → crates/astral-plugin-host/README.md
+- `Real-Time Audio Safety (Zero Exceptions)` --conceptually_related_to--> `VST3 Stereo Bus Negotiation and Buffer Aliasing`  [INFERRED]
+  AGENTS.md → crates/astral-plugin-host/README.md
 
 ## Import Cycles
-- 1-file cycle: `crates/astral-plugin-host/src/lib.rs -> crates/astral-plugin-host/src/lib.rs`
-- 1-file cycle: `crates/astral-app/src/bindings.rs -> crates/astral-app/src/bindings.rs`
 - 1-file cycle: `crates/astral-plugin-host/src/window.rs -> crates/astral-plugin-host/src/window.rs`
+- 1-file cycle: `crates/astral-plugin-host/src/lib.rs -> crates/astral-plugin-host/src/lib.rs`
 - 1-file cycle: `crates/astral-app/src/autostart.rs -> crates/astral-app/src/autostart.rs`
-- 2-file cycle: `crates/astral-plugin-host/src/lib.rs -> crates/astral-plugin-host/src/vst3/mod.rs -> crates/astral-plugin-host/src/lib.rs`
-- 2-file cycle: `crates/astral-plugin-host/src/clap.rs -> crates/astral-plugin-host/src/lib.rs -> crates/astral-plugin-host/src/clap.rs`
+- 1-file cycle: `crates/astral-app/src/bindings.rs -> crates/astral-app/src/bindings.rs`
+- 2-file cycle: `crates/astral-engine/src/mixer.rs -> crates/astral-engine/src/mixer/plan.rs -> crates/astral-engine/src/mixer.rs`
+- 2-file cycle: `crates/astral-engine/src/lib.rs -> crates/astral-engine/src/swap.rs -> crates/astral-engine/src/lib.rs`
+- 2-file cycle: `crates/astral-plugin-host/src/clap.rs -> crates/astral-plugin-host/src/scan.rs -> crates/astral-plugin-host/src/clap.rs`
+- 2-file cycle: `crates/astral-plugin-host/src/vst3/mod.rs -> crates/astral-plugin-host/src/vst3/module.rs -> crates/astral-plugin-host/src/vst3/mod.rs`
+- 2-file cycle: `crates/astral-plugin-host/src/vst3/instance.rs -> crates/astral-plugin-host/src/vst3/mod.rs -> crates/astral-plugin-host/src/vst3/instance.rs`
+- 2-file cycle: `crates/astral-plugin-host/src/vst3/edits.rs -> crates/astral-plugin-host/src/vst3/instance.rs -> crates/astral-plugin-host/src/vst3/edits.rs`
+- 3-file cycle: `crates/astral-plugin-host/src/vst3/instance.rs -> crates/astral-plugin-host/src/vst3/module.rs -> crates/astral-plugin-host/src/vst3/mod.rs -> crates/astral-plugin-host/src/vst3/instance.rs`
+- 3-file cycle: `crates/astral-plugin-host/src/vst3/edits.rs -> crates/astral-plugin-host/src/vst3/mod.rs -> crates/astral-plugin-host/src/vst3/instance.rs -> crates/astral-plugin-host/src/vst3/edits.rs`
 
 ## Hyperedges (group relationships)
-- **AstralAudio Crate Boundary Layering** — agents_dependency_direction, agents_astral_app, agents_astral_engine, agents_astral_io, agents_astral_plugin_host [EXTRACTED 1.00]
-- **CLAP Hosting Pipeline** — crates_astral_plugin_host_readme_clap, crates_astral_plugin_host_readme_clapplugin, crates_astral_plugin_host_readme_clap_stereo_io, crates_astral_plugin_host_readme_clack_host [EXTRACTED 1.00]
-- **Real-Time Audio Safety Constraint Set** — agents_real_time_audio_safety, agents_zero_heap_allocation_rule, agents_zero_lock_rule, agents_zero_syscall_io_panic_rule, agents_retired_object_off_thread_drop, agents_preallocated_f32_slices [EXTRACTED 1.00]
-- **VST3 Hosting Pipeline** — crates_astral_plugin_host_readme_vst3, crates_astral_plugin_host_readme_vst3plugin, crates_astral_plugin_host_readme_module_sharing, crates_astral_plugin_host_readme_vst3_adapter_details, crates_astral_plugin_host_readme_vst3_crate [EXTRACTED 1.00]
-- **Zero-Warning Verification Gate** — agents_verification_loop, agents_cargo_fmt_check, agents_cargo_clippy_deny_warnings, agents_cargo_test_workspace [EXTRACTED 1.00]
-- **Mixer Strip Interaction Flow (rename, drag, keyboard, send routing)** — crates_astral_app_readme_strip_rename_and_drag, crates_astral_app_readme_keyboard_grip_navigation, crates_astral_app_readme_send_routing, crates_astral_app_ui_index_root_div [INFERRED 0.75]
-- **Session Persistence and Audio Graph Lifecycle** — crates_astral_app_readme_session_format_v1, crates_astral_app_readme_virtual_device_fields, crates_astral_app_readme_monitoring_stream_restart, crates_astral_app_readme_editor_window_state_capture [INFERRED 0.75]
-- **Embedded WebView Frontend Pipeline** — crates_astral_app_readme_frontend_build_prerequisite, crates_astral_app_readme_tauri_launch, crates_astral_app_ui_index_html_document, crates_astral_app_ui_index_main_tsx_entry [INFERRED 0.85]
-- **Safe Plugin Lifecycle and Teardown** — crates_astral_plugin_host_readme_try_prepare, crates_astral_plugin_host_readme_fxslot, crates_astral_plugin_host_readme_infallible_prepare, crates_astral_plugin_host_readme_failure_flag, crates_astral_plugin_host_readme_retired_chain, crates_astral_plugin_host_readme_control_thread, crates_astral_plugin_host_readme_realtime_constraints [INFERRED 0.85]
+- **Native Plugin Host Lifecycle** — crates_astral_plugin_host_readme_vst3_control_thread, crates_astral_plugin_host_readme_clap_control_thread, crates_astral_plugin_host_readme_parameter_snapshots, crates_astral_plugin_host_readme_fxslot [INFERRED 0.75]
+- **Phase 5 Virtual Audio Device Endpoints** — crates_astral_app_readme_virtual_device_fields, driver_sysvad_readme_stage5_driver, driver_sysvad_readme_audio_bridge, driver_sysvad_readme_shm_abi_v1 [INFERRED 0.75]
+- **Real-Time-Safe Plugin Audio Path** — agents_realtime_audio_safety, crates_astral_plugin_host_readme_failure_flag, crates_astral_plugin_host_readme_stereo_bus_negotiation, crates_astral_plugin_host_readme_clap_ports [INFERRED 0.85]
 
-## Communities (62 total, 11 thin omitted)
+## Communities (114 total, 20 thin omitted)
 
-### Community 0 - "Live Stream Capture & Config"
-Cohesion: 0.05
-Nodes (45): best_config(), capture(), CaptureSlot, configuration(), FeedTarget, Group, Input, Frame (+37 more)
+### Community 0 - "Minwavertstream CMiniportWaveRTStream GetSignalProcessingMode"
+Cohesion: 0.03
+Nodes (44): CMiniportWaveRTStream, m_bCapture, m_bEoSReceived, m_bLastBufferRendered, m_bLfxEnabled, m_bUnregisterStream, m_captureGeneration, m_capturePackets (+36 more)
 
-### Community 1 - "VST3 Parameter Edits & Buffers"
-Cohesion: 0.06
-Nodes (16): Changes, Edits, EMPTY, Point, EnumValue, signed(), Buffers, Control (+8 more)
-
-### Community 2 - "Engine AudioPlugin & FxSlot"
-Cohesion: 0.05
-Nodes (23): AudioPlugin, ChainError, Incompatible, InvalidBlock, InvalidConfig, Shared, FxChain, FxSlot (+15 more)
-
-### Community 3 - "Console Chain & Session"
-Cohesion: 0.07
+### Community 1 - "App Console ChannelMode ChannelPreset"
+Cohesion: 0.08
 Nodes (29): Audio, BLOCK, channel(), channel_input_source(), channel_mode(), channel_output_source(), compute_latency(), Device (+21 more)
 
-### Community 4 - "CLAP Errors & Scene Storage"
-Cohesion: 0.06
-Nodes (26): delete_scene(), existing_scene_path(), is_reserved_windows_name(), MAX_SCENE_NAME_LEN, sanitize_blocks_traversal_strips_invalid_and_rejects_empty(), sanitize_scene_name(), save_scene(), scene_path() (+18 more)
+### Community 2 - "Hw MixerReset UINT"
+Cohesion: 0.05
+Nodes (15): CSimpleAudioSampleHW::bGetDevSpecific(), CSimpleAudioSampleHW::GetMixerMux(), CSimpleAudioSampleHW::iGetDevSpecific(), CSimpleAudioSampleHW::MixerReset(), CSimpleAudioSampleHW::uiGetDevSpecific(), CSimpleAudioSampleHW, CSimpleAudioSampleHW::CSimpleAudioSampleHW(), m_bDevSpecific (+7 more)
 
-### Community 5 - "Chain Preset Serialization"
-Cohesion: 0.06
-Nodes (33): ChainPreset, CHANNEL_COLORS, ChannelPreset, deserialize(), mixed_chain_round_trip(), PresetError, Invalid, Io (+25 more)
-
-### Community 6 - "App Mixer Commands"
-Cohesion: 0.08
-Nodes (49): initial(), Action, AddBus, AddInput, AddOutput, ChannelColor, DeleteBus, Device (+41 more)
-
-### Community 7 - "App Bindings & MIDI Actions"
-Cohesion: 0.17
-Nodes (37): cancel_binding_learn(), change(), clear_all_bindings(), configure_midi(), copy_insert(), create_empty_scene(), delete_scene(), dispatch_binding_target() (+29 more)
-
-### Community 8 - "Audio Device Enumeration"
+### Community 3 - "App Mixer AddBus AddInput"
 Cohesion: 0.10
-Nodes (21): AudioDevice, default_device(), DeviceError, Backend, Enumeration, Formats, Name, DeviceInfo (+13 more)
+Nodes (46): Action, AddBus, AddInput, AddOutput, ChannelColor, ChannelFxBypass, DeleteBus, Device (+38 more)
 
-### Community 9 - "Engine Mixer Channel Modes"
+### Community 4 - "App Model Modelts Act"
 Cohesion: 0.09
+Nodes (50): act(), Action, adjust(), Binding, bindingListeners, BindingsState, bindingsState, BindingTrigger (+42 more)
+
+### Community 5 - "Minwavert Acquireslock PADAPTERCOMMON"
+Cohesion: 0.04
+Nodes (26): PADAPTERCOMMON, CMiniportWaveRT, m_bGfxEnabled, m_DeviceFlags, m_DeviceFormatsAndModes, m_DeviceFormatsAndModesCount, m_DeviceFormatsAndModesIrql, m_DeviceFormatsAndModesLock (+18 more)
+
+### Community 6 - "App Mixer AppHandle Cancelbindinglearn"
+Cohesion: 0.16
+Nodes (39): cancel_binding_learn(), change(), clear_all_bindings(), configure_midi(), copy_insert(), create_empty_scene(), delete_scene(), dispatch_binding_target() (+31 more)
+
+### Community 7 - "Astral Bridge NTSTATUS Assert"
+Cohesion: 0.10
+Nodes (23): acquire(), AstralStart(), AstralStop(), connected(), decode(), encode(), increment(), MapSection() (+15 more)
+
+### Community 8 - "Plugin Host Mirror AtomicU64 AtomicU8"
+Cohesion: 0.09
+Nodes (12): flush_inactive(), Host, Requests, run(), Block, CAPACITY, editor_drains_stereo_and_discards_old_monitor_audio(), Feed (+4 more)
+
+### Community 9 - "Plugin Host Module MODE SAMPLE"
+Cohesion: 0.11
+Nodes (10): MODE, SAMPLE, Control, control(), inspect(), Job, lifecycle_jobs_share_a_dedicated_thread(), Result (+2 more)
+
+### Community 10 - "Minwavertstream GetPositions GetPresentationPosition"
+Cohesion: 0.13
+Nodes (20): CMiniportWaveRTStream::AllocateAudioBuffer(), CMiniportWaveRTStream::AllocateBufferWithNotification(), CMiniportWaveRTStream::FreeAudioBuffer(), CMiniportWaveRTStream::FreeBufferWithNotification(), CMiniportWaveRTStream::GetClockRegister(), CMiniportWaveRTStream::GetHWLatency(), CMiniportWaveRTStream::GetOutputStreamPresentationPosition(), CMiniportWaveRTStream::GetPacketCount() (+12 more)
+
+### Community 11 - "Engine Mixer Astralenginesrcmixerrs ChannelMode"
+Cohesion: 0.08
 Nodes (15): ChannelMode, Left, Mono, Right, Stereo, ChannelStrip, Fader, Meter (+7 more)
 
-### Community 10 - "UI Routing Components"
-Cohesion: 0.13
-Nodes (33): Handle(), useTarget(), Cable, Pin, Power, Route, X, controlMenuProps() (+25 more)
+### Community 12 - "Plugin Host Edits Arc Editsrs"
+Cohesion: 0.10
+Nodes (6): Changes, Edits, EMPTY, Point, EnumValue, signed()
 
-### Community 11 - "App Tray & Command Handlers"
+### Community 13 - "Io Shared Memory Acqrel Acquire"
+Cohesion: 0.06
+Nodes (9): ABI_VERSION, CAPACITY, CHANNELS, CLIENT, telemetry!, MAGIC, NAME, SAMPLE_RATE (+1 more)
+
+### Community 14 - "App Entry Handle Iconstsx"
+Cohesion: 0.12
+Nodes (27): Handle(), AudioLines, FolderOpen, GripVertical, Headphones, LayoutGrid, PanelLeft, Plus (+19 more)
+
+### Community 15 - "Io Library Formats Name"
+Cohesion: 0.11
+Nodes (21): AudioDevice, default_device(), DeviceError, Backend, Enumeration, Formats, Name, DeviceInfo (+13 more)
+
+### Community 16 - "App Mixer Checkmenuitembuilder Astralappsrcmixerrs"
 Cohesion: 0.07
-Nodes (10): AUTOSAVE_DEBOUNCE, build_tray_menu(), list_bindings(), list_input_devices(), list_output_devices(), ManagedHotkeys, ManagedMidi, SCENE_MENU_PREFIX (+2 more)
+Nodes (10): AUTOSAVE_DEBOUNCE, build_tray_menu(), get_state_snapshot(), list_input_devices(), list_output_devices(), ManagedHotkeys, ManagedMidi, SCENE_MENU_PREFIX (+2 more)
 
-### Community 12 - "UI Bindings & Learn Overlay"
-Cohesion: 0.09
-Nodes (31): BindingsSection(), LearnOverlay(), Action, Binding, bindingListeners, BindingsState, bindingsState, bindingTargetKey() (+23 more)
+### Community 17 - "App Strip Refresh useDropSide"
+Cohesion: 0.11
+Nodes (28): useDropSide(), Cable, Pin, Route, Channel, InputDeviceInfo, Level, listInputDevices() (+20 more)
 
-### Community 13 - "Windows Hotkeys & Bindings IPC"
+### Community 18 - "Basetopo AddEventToEventList DataRangeIntersection"
+Cohesion: 0.11
+Nodes (14): CMiniportTopologySimpleAudioSample, m_AdapterCommon, m_DeviceMaxChannels, m_FilterDescriptor, m_PortEvents, CMiniportTopologySimpleAudioSample::AddEventToEventList(), CMiniportTopologySimpleAudioSample::CMiniportTopologySimpleAudioSample(), CMiniportTopologySimpleAudioSample::DataRangeIntersection() (+6 more)
+
+### Community 19 - "App Bindings Cvoid Callbackfunction"
 Cohesion: 0.06
 Nodes (3): ALLOWED_MODS, WM_RELOAD_HOTKEYS, WM_STOP_HOTKEYS
 
-### Community 14 - "Workspace Crates & Guidelines"
-Cohesion: 0.11
-Nodes (15): arc-swap, astral-app, astral-engine, astral-io, astral-plugin-host, AstralAudio Agent Guidelines & Skills, cargo clippy --workspace --all-targets -- -D warnings, cargo fmt --check (+7 more)
+### Community 20 - "Engine Tests Output MixerGraph"
+Cohesion: 0.21
+Nodes (24): Output, MixerGraph, chain(), channel_merge_aligns_capture_with_cumulative_upstream_latency(), channel_modes_apply_before_inserts(), compensation_clamps_at_ceiling(), fx_bypass_skips_chain_and_preserves_slot_bypass(), graph() (+16 more)
 
-### Community 15 - "Stereo Resampler & Tests"
-Cohesion: 0.11
-Nodes (9): cubic(), fill_steers_consumption_smoothly(), InvalidRate, one_second_in_both_directions(), StereoResampler, flush_inactive(), Host, Requests (+1 more)
+### Community 21 - "Plugin Host Preset Presetrs ChainPreset"
+Cohesion: 0.09
+Nodes (18): ChainPreset, CHANNEL_COLORS, ChannelPreset, RawChannelPreset, Role, Group, Input, Output (+10 more)
 
-### Community 16 - "UI npm Dependencies"
+### Community 22 - "Plugin Host Instance Drop Controller"
+Cohesion: 0.13
+Nodes (7): Controller, Instance, pro_q_editor_state_reaches_playback(), pro_q_live_gain(), processing(), check(), Vst3State
+
+### Community 23 - "Mintopo In Astralformatsh"
+Cohesion: 0.08
+Nodes (6): PCMicArrayMiniportTopology, PropertyHandler_SpeakerTopoFilter(), PropertyHandler_SpeakerTopology(), CMiniportTopology, m_DeviceType, PCMiniportTopology
+
+### Community 24 - "Micarraytopo In Inopt"
+Cohesion: 0.14
+Nodes (11): CMicArrayMiniportTopology, CMicArrayMiniportTopology::DataRangeIntersection(), CMicArrayMiniportTopology::GetDescription(), CMicArrayMiniportTopology::Init(), m_DeviceType, CMicArrayMiniportTopology::NonDelegatingQueryInterface(), CreateMicArrayMiniportTopology(), FloatToFixedPoint16_16() (+3 more)
+
+### Community 25 - "Engine Swap New Process"
+Cohesion: 0.13
+Nodes (8): FxChain, MixerFxControl, AudioChain, Chain, ChainControl, ChainPublisher, Handoff, Handoff<T>
+
+### Community 26 - "App Package Packagejson Dependencies"
 Cohesion: 0.09
 Nodes (27): dependencies, @dnd-kit/core@^6.3.1, react@^19.3.1, react-dom@^19.3.1, @tauri-apps/api@^2.13.0, devDependencies, prettier@^3.10.3, tailwindcss@^4.3.5 (+19 more)
 
-### Community 17 - "CLAP Host Processor"
+### Community 27 - "Io Shm Loopback Probe Main"
+Cohesion: 0.13
+Nodes (10): main(), print_snapshot(), fill_tone(), main(), report(), tone_is_continuous_across_batches(), USAGE, main() (+2 more)
+
+### Community 28 - "App Mixer Deletescene Listscenes"
+Cohesion: 0.13
+Nodes (10): Console, delete_scene(), existing_scene_path(), is_reserved_windows_name(), list_scenes(), MAX_SCENE_NAME_LEN, sanitize_blocks_traversal_strips_invalid_and_rejects_empty(), sanitize_scene_name() (+2 more)
+
+### Community 29 - "Plugin Host Scanner PluginFormat Btreeset"
+Cohesion: 0.13
+Nodes (11): PresetSlot, resolution_priority(), default_paths(), discover(), discovers_nested_files_and_treats_bundles_as_leaves(), index(), inspect(), normalize() (+3 more)
+
+### Community 30 - "Minwavertstream Unpublished Skipped"
 Cohesion: 0.09
+Nodes (23): CapturePacket, counter, firstSignal, startQpc, unpublished, CaptureStats, busyReads, busyTimers (+15 more)
+
+### Community 31 - "Plugin Host Clap Audioportinfobuffer Clapaudiobuffer"
+Cohesion: 0.10
 Nodes (7): Activation, Exclusive, insufficient_scratch_skips_native_call(), Main, Processor, stereo_ports_respect_pairing_and_block_length(), with_stereo_buffers()
 
-### Community 18 - "App Entry & Live Plugin"
+### Community 32 - "Plugin Host Instance ComWrapper New"
 Cohesion: 0.11
-Nodes (8): Gain, list_devices(), main(), monitor(), run(), smoke(), test_plugin(), timing()
+Nodes (6): AUDIO, editor_processes_normalized_gestures_and_idle_blocks_without_monitor(), Host, INPUT, open_editor_gain_reaches_next_block_and_survives_close(), OUTPUT
 
-### Community 19 - "UI Icons"
-Cohesion: 0.18
-Nodes (22): AudioLines, FolderOpen, GripVertical, Headphones, LayoutGrid, PanelLeft, Plus, Save (+14 more)
-
-### Community 20 - "Engine Mixer Tests"
-Cohesion: 0.22
-Nodes (22): chain(), channel_merge_aligns_capture_with_cumulative_upstream_latency(), channel_modes_apply_before_inserts(), compensation_clamps_at_ceiling(), fx_bypass_skips_chain_and_preserves_slot_bypass(), graph(), group_input_sums_with_sends_before_mode_and_fx(), group_sums_inputs_and_rejects_feedback_atomically() (+14 more)
-
-### Community 21 - "Bindings Store Persistence"
+### Community 33 - "App Bindings Binding BindingsStore"
 Cohesion: 0.10
 Nodes (19): Binding, bindings_json_round_trip_replace_remove_and_fallback(), BindingsStore, BindingTarget, ChannelFader, ChannelFxBypass, ChannelMute, ChannelPan (+11 more)
 
-### Community 22 - "UI Scenes & Mixer Actions"
-Cohesion: 0.18
-Nodes (23): ScenesPanel(), toggleAutostart(), connect(), copyInsert(), createEmptyScene(), deleteScene(), duplicateFxChain(), duplicateInsert() (+15 more)
+### Community 34 - "Engine Tests Prepare Latencysamples"
+Cohesion: 0.14
+Nodes (13): ChainError, Incompatible, InvalidBlock, InvalidConfig, Shared, Affine, backpressure_preserves_retired_chains(), bypass_is_live() (+5 more)
 
-### Community 23 - "Plugin Host Architecture Docs"
+### Community 35 - "Common DEVICEPOWERSTATE CAdapterCommon"
+Cohesion: 0.09
+Nodes (11): CAdapterCommon, m_AdapterInstances, m_dwIdleRequests, m_pDeviceObject, m_pHW, m_PowerState, m_pPhysicalDeviceObject, m_pPortClsEtwHelper (+3 more)
+
+### Community 36 - "App Entry AtomicBool Audiodevice"
 Cohesion: 0.13
-Nodes (20): astral-app --list-plugins / --test-plugin, clack-host / clack-extensions 0.2.0 and clap-sys 0.5.0, CLAP Hosting, CLAP and VST3 Hosting, CLAP Stereo Port Requirement, ClapPlugin, Per-Instance Control Thread, FxSlot (+12 more)
+Nodes (8): Gain, list_devices(), main(), monitor(), run(), smoke(), test_plugin(), timing()
 
-### Community 24 - "VST3 Window Procedures"
+### Community 37 - "Plugin Host Clap Getstate Openeditor"
+Cohesion: 0.13
+Nodes (16): ClapEditor, ClapError, Config, Disconnected, Editor, Io, Layout, Missing (+8 more)
+
+### Community 38 - "Common ENDPOINTMINIPAIR DeviceFlags"
+Cohesion: 0.09
+Nodes (20): _ENDPOINT_MINIPAIR, DeviceFlags, DeviceMaxChannels, DeviceType, PhysicalConnectionCount, PhysicalConnections, PinDeviceFormatsAndModes, PinDeviceFormatsAndModesCount (+12 more)
+
+### Community 39 - "Minwavert IsFormatSupported StreamClosed"
+Cohesion: 0.23
+Nodes (8): CMiniportWaveRT::DataRangeIntersection(), CMiniportWaveRT::GetDescription(), CMiniportWaveRT::GetDeviceDescription(), CMiniportWaveRT::NewStream(), CMiniportWaveRT::NonDelegatingQueryInterface(), CreateMiniportWaveRTSimpleAudioSample(), PropertyHandler_GenericPin(), PropertyHandler_WaveFilter()
+
+### Community 40 - "Plugin Host Window Adjustwindowrectexfordpi Windowrs"
 Cohesion: 0.11
 Nodes (6): client_correction_preserves_measured_chrome(), corrected_outer(), procedure(), resize(), STYLE, Window
 
-### Community 25 - "VST3 Instance & Tests"
-Cohesion: 0.11
-Nodes (8): AUDIO, Controller, INPUT, MODE, open_editor_gain_reaches_next_block_and_survives_close(), OUTPUT, processing(), SAMPLE
+### Community 41 - "Io Live BufferSize BuildStreamError"
+Cohesion: 0.14
+Nodes (17): capture(), LiveError, Buffer, Build, Chain, Formats, Play, Rate (+9 more)
 
-### Community 26 - "VST3 Mirror & Editor Tests"
-Cohesion: 0.16
-Nodes (9): pro_q_live_gain(), Block, CAPACITY, editor_drains_stereo_and_discards_old_monitor_audio(), Feed, FRAMES, pump(), Session (+1 more)
+### Community 42 - "Common CacheSubdevice ConnectTopologies"
+Cohesion: 0.23
+Nodes (3): CAdapterCommon::Init(), NewAdapterCommon(), SimpleAudioSampleIoSetDeviceInterfacePropertyDataMultiple()
 
-### Community 27 - "VST3 Attribute Access"
+### Community 43 - "App Menu Menutsx closeMenu"
+Cohesion: 0.12
+Nodes (18): closeMenu(), ColorSwatch, ContextMenu(), controlMenuProps(), onAltLeftDown(), emit(), hasOpenMenu(), isEditableTarget() (+10 more)
+
+### Community 44 - "Engine Library Latencysamples Reset"
+Cohesion: 0.14
+Nodes (4): AudioPlugin, FxSlot, SlotControls, Capture
+
+### Community 45 - "Plugin Host Library Load Format"
+Cohesion: 0.12
+Nodes (8): ClapLoader, Parameter, PluginFormat, Clap, Vst3, PluginInfo, PluginLoader, Vst3Loader
+
+### Community 46 - "Plugin Host Message Attributes Get"
 Cohesion: 0.24
 Nodes (6): Attributes, Value, Binary, Float, Integer, Text
 
-### Community 28 - "Windows Autostart Helpers"
-Cohesion: 0.12
-Nodes (6): is_enabled(), RUN_KEY, set_enabled(), startup_command(), VALUE_NAME, wide()
-
-### Community 29 - "Console Scene & Insert Actions"
-Cohesion: 0.16
-Nodes (3): Console, list_scenes(), scenes_round_trip_and_delete()
-
-### Community 31 - "Stream Capture & Restore"
-Cohesion: 0.19
-Nodes (5): check(), Call, capture(), restore(), Stream
-
-### Community 32 - "CLAP Plugin Lifecycle"
-Cohesion: 0.18
-Nodes (3): ClapPlugin, Prepare, Retire
-
-### Community 33 - "Plugin Format Loaders"
-Cohesion: 0.14
-Nodes (7): ClapLoader, PluginFormat, Clap, Vst3, PluginInfo, PluginLoader, Vst3Loader
-
-### Community 35 - "Mixer Graph Node Types"
-Cohesion: 0.14
-Nodes (8): Group, Output, Layout, MixerGraph, RoutingError, Busy, Cycle, InvalidRoute
-
-### Community 36 - "VST3 Editor Window"
-Cohesion: 0.22
-Nodes (3): Frame, resize(), run()
-
-### Community 37 - "UI Context Menu"
+### Community 47 - "Plugin Host Module Cchar Modulers"
 Cohesion: 0.17
-Nodes (15): bindingMenuItems(), closeMenu(), ColorSwatch, ContextMenu(), emit(), isEditableTarget(), listeners, MenuItem (+7 more)
+Nodes (7): binary(), enter_bundle(), Exit, Loaded, Module, string(), uid()
 
-### Community 38 - "CLAP Editor API Config"
-Cohesion: 0.16
-Nodes (13): activate(), ClapError, Config, Disconnected, Editor, Io, Layout, Load (+5 more)
+### Community 48 - "App Autostart Autostartrs Isenabled"
+Cohesion: 0.12
+Nodes (7): is_enabled(), RUN_KEY, set_enabled(), startup_command(), VALUE_NAME, wide(), get_autostart()
 
-### Community 41 - "Engine Diagnostics Counters"
-Cohesion: 0.25
+### Community 49 - "Engine Mixer Item Layout"
+Cohesion: 0.13
+Nodes (6): Layout, MixerControl, RoutingError, Busy, Cycle, InvalidRoute
+
+### Community 50 - "Definitions Definitionsh CONNECTIONTYPE"
+Cohesion: 0.12
+Nodes (10): CONNECTIONTYPE, CONTOSO_SUPPORTEDPATTERNSVALUE, PHYSICALCONNECTIONTABLE, _PHYSICALCONNECTIONTABLE, eType, ulTopology, ulWave, PortClassDeviceContext (+2 more)
+
+### Community 51 - "Common Commoncpp bDevSpecificRead"
+Cohesion: 0.12
+Nodes (7): CAdapterCommon::NonDelegatingQueryInterface(), CAdapterCommon::PowerChangeState(), CAdapterCommon::QueryDeviceCapabilities(), CAdapterCommon::QueryPowerChangeState(), CopyRegistryKey(), CopyRegistryValues(), MINIPAIR_UNKNOWN
+
+### Community 52 - "Plugin Host Editor AtomicPtr Vst3Editorrs"
+Cohesion: 0.18
+Nodes (4): Frame, resize(), run(), pump()
+
+### Community 53 - "Common Commonh ENDPOINTMINIPAIR"
+Cohesion: 0.12
+Nodes (16): ENDPOINT_MINIPAIR, MODE_AND_DEFAULT_FORMAT, PENDPOINT_MINIPAIR, PFNCREATEMINIPORT, PIN_DEVICE_FORMATS_AND_MODES, _PIN_DEVICE_FORMATS_AND_MODES, ModeAndDefaultFormat, ModeAndDefaultFormatCount (+8 more)
+
+### Community 54 - "Mintopo Mintopocpp CMiniportTopologyInit"
+Cohesion: 0.21
+Nodes (8): CMiniportTopology::DataRangeIntersection(), CMiniportTopology::GetDescription(), CMiniportTopology::Init(), CMiniportTopology::NonDelegatingQueryInterface(), CMiniportTopology::PropertyHandlerJackDescription(), CMiniportTopology::PropertyHandlerJackDescription2(), CreateMiniportTopologySimpleAudioSample(), PropertyHandler_Topology()
+
+### Community 55 - "Plugin Host Stream Streamrs Capture"
+Cohesion: 0.21
+Nodes (3): capture(), restore(), Stream
+
+### Community 57 - "Io Diagnostics Read AtomicI32"
+Cohesion: 0.24
 Nodes (6): calibrate(), counter(), Diagnostics, DurationUs, Stats, Timing
 
-### Community 42 - "App Behavior Documentation"
-Cohesion: 0.17
-Nodes (13): AstralAudio for Windows, Editor Window Captured State Applied on Close, Frontend Build Prerequisite (npm ci + npm run build), Keyboard Grip Navigation (Space, arrows, Escape), Monitoring Stream Restart on Graph Change, v1 Session Format (display order strips, stable numeric IDs), Strip Rename and Drag Reordering, Tauri Launch Only Without Arguments (+5 more)
+### Community 58 - "Io Live Counter Livers"
+Cohesion: 0.22
+Nodes (6): CaptureSlot, Frame, OutputSink, Playback, SinkPlayback, StripFeed
 
-### Community 43 - "CLAP Editor State & Hotkeys"
-Cohesion: 0.21
-Nodes (8): HotkeySpec, HotkeyState, ClapEditor, Command, Close, Control, Editor, ControlJob
+### Community 59 - "App Matrix useTarget Power"
+Cohesion: 0.28
+Nodes (14): useTarget(), Power, gainDb(), roleBadge(), RoutingMatrix(), shortDb(), trimGain(), wouldCreateCycle() (+6 more)
 
-### Community 44 - "MIDI Input Manager"
-Cohesion: 0.18
-Nodes (9): list_midi_inputs(), midi_trigger_matches(), MidiCallback, MidiCallbackCtx, MidiEvent, MidiManager, OpenMidi, utf16_cstr() (+1 more)
+### Community 60 - "Io Live InputSource Default"
+Cohesion: 0.19
+Nodes (5): InputSource, Default, Device, None, LiveStream
 
-### Community 45 - "Mixer Graph Identifiers"
-Cohesion: 0.26
-Nodes (9): BusId, ChannelId, NodeId, Bus, Input, Route, SendTap, PostFader (+1 more)
+### Community 61 - "Io Shared Memory Create Render"
+Cohesion: 0.29
+Nodes (7): AstralShmServer, create(), observe(), open(), shm_duplex(), validated_view(), View
 
-### Community 46 - "Mixer Plan & Sends"
-Cohesion: 0.26
-Nodes (6): Node, inherit_sends(), mix(), Plan, SendOp, Step
+### Community 62 - "Plugin Host Clap ClapPlugin Drop"
+Cohesion: 0.19
+Nodes (3): ClapPlugin, Prepare, Retire
 
-### Community 47 - "UI Strip Drag & Drop"
-Cohesion: 0.18
-Nodes (9): ChainDragContext, computeSide(), Drags(), DropContext, DropSide, Indicator, SlotCopyContext, useDropSide() (+1 more)
+### Community 63 - "Kshelper Kshelpercpp In"
+Cohesion: 0.40
+Nodes (11): GetWaveFormatEx(), PropertyHandler_BasicSupport(), PropertyHandler_BasicSupportMute(), PropertyHandler_BasicSupportPeakMeter2(), PropertyHandler_BasicSupportVolume(), PropertyHandler_CpuResources(), PropertyHandler_Mute(), PropertyHandler_PeakMeter2() (+3 more)
 
-### Community 48 - "UI Routing Matrix"
+### Community 64 - "App Chain Run Chainpreset"
+Cohesion: 0.19
+Nodes (6): Editor, Clap, Vst3, instantiate(), Loaded, run()
+
+### Community 65 - "Engine Mixer BusId Group"
+Cohesion: 0.23
+Nodes (10): BusId, Group, ChannelId, NodeId, Bus, Input, Route, SendTap (+2 more)
+
+### Community 66 - "Plugin Host Preset Load Save"
 Cohesion: 0.30
-Nodes (11): gainDb(), roleBadge(), RoutingMatrix(), shortDb(), trimGain(), wouldCreateCycle(), adjust(), control() (+3 more)
+Nodes (8): mixed_chain_round_trip(), PresetError, Invalid, Io, Json, Version, SessionPreset, version()
 
-### Community 49 - "Plugin Host Loaders & Chain"
-Cohesion: 0.31
-Nodes (7): Editor, Clap, Vst3, instantiate(), Loaded, run(), Vst3Editor
+### Community 67 - "Definitions DECLAREINTERFACE PDEVICEOBJECT"
+Cohesion: 0.14
+Nodes (10): DECLARE_INTERFACE_(), IAdapterCommon, _PortClassDeviceContext, m_DoNotUsePhysicalDeviceObject, m_pCommon, m_pulReserved1, m_pvReserved2, m_pvReserved3 (+2 more)
 
-### Community 51 - "UI TypeScript Config"
+### Community 69 - "Plugin Host Readmemd CLAP and VST3 Hosting FxSlot"
+Cohesion: 0.17
+Nodes (12): Crate Dependency Direction (astral-app to astral-io, astral-plugin-host, astral-engine), Pre-allocated Buffers and Lock-Free Primitives (&mut [f32], rtrb, arc-swap, atomics), Structured Errors with thiserror, CLAP Stereo Paired Ports and Scratch Space, CLAP and VST3 Hosting, Shared failure_flag and Infallible Engine prepare, FxSlot, Offline Plugin Test (48 kHz strip, latency cap, 256/128/64/1 frames) (+4 more)
+
+### Community 70 - "Io Live FeedTarget Group"
+Cohesion: 0.18
+Nodes (12): FeedTarget, Group, Input, Missing, NoFormat, OutputPlan, OutputSource, Default (+4 more)
+
+### Community 71 - "Io Shared Memory AstralShm Capture"
+Cohesion: 0.24
+Nodes (5): AstralShm, AstralShmClient, Counter, Ring, Samples
+
+### Community 72 - "App Bindings Formatmidilabel Midicctofader"
+Cohesion: 0.21
+Nodes (12): format_midi_label(), midi_cc_to_fader(), midi_cc_to_pan(), midi_cc_to_unit(), midi_cc_to_wet(), midi_in_proc(), midi_is_toggle_on(), midi_mapping_curves_parse_and_thresholds() (+4 more)
+
+### Community 73 - "App Drag Dragtsx ChainDragContext"
+Cohesion: 0.18
+Nodes (9): ChainDragContext, computeSide(), Drags(), DropContext, DropSide, Indicator, SlotCopyContext, Drag (+1 more)
+
+### Community 75 - "Packagevcxproj Filters Inc"
+Cohesion: 0.22
+Nodes (5): package, Filters, Inc, Main, Utilities
+
+### Community 76 - "App Bindings Miditriggermatches MidiCallback"
+Cohesion: 0.24
+Nodes (6): midi_trigger_matches(), MidiCallback, MidiCallbackCtx, MidiEvent, MidiManager, OpenMidi
+
+### Community 77 - "App Tsconfig Tsconfigjson compilerOptions"
 Cohesion: 0.20
 Nodes (9): compilerOptions, jsx, module, moduleResolution, skipLibCheck, strict, target, types (+1 more)
 
-### Community 53 - "MIDI Mapping & Safety Limiter"
-Cohesion: 0.33
-Nodes (8): midi_cc_to_fader(), midi_cc_to_pan(), midi_cc_to_unit(), midi_cc_to_wet(), midi_mapping_curves_parse_and_thresholds(), ChannelFxBypass, SafetyLimiter, fx_bypass_persists_defaults_and_toggles()
+### Community 78 - "Engine Plan Node Planrs"
+Cohesion: 0.36
+Nodes (6): Node, inherit_sends(), mix(), Plan, SendOp, Step
 
-### Community 54 - "MIDI Message Parsing"
-Cohesion: 0.25
-Nodes (7): format_midi_label(), midi_in_proc(), midi_is_toggle_on(), MidiKind, Cc, Note, parse_midi_short_msg()
+### Community 79 - "Engine Resample Resamplers Cubic"
+Cohesion: 0.40
+Nodes (5): cubic(), fill_steers_consumption_smoothly(), InvalidRate, one_second_in_both_directions(), StereoResampler
 
-### Community 56 - "VST3 Error Types"
+### Community 80 - "Io Shared Memory Mappingerror HANDLE"
 Cohesion: 0.29
-Nodes (7): Vst3Error, Config, Disconnected, Io, Layout, Library, Missing
+Nodes (8): mapping_error(), ShmError, AccessDenied, Busy, Incompatible, Mapping, Missing, Unsupported
 
-### Community 59 - "Workspace Crate Roots"
+### Community 81 - "Plugin Host Clap Activate Load"
+Cohesion: 0.27
+Nodes (4): activate(), Load, initialize(), parameters()
+
+### Community 82 - "Common DEVPROPKEY DEVPROPTYPE"
+Cohesion: 0.20
+Nodes (5): _SIMPLEAUDIOSAMPLE_DEVPROPERTY, Buffer, BufferSize, PropertyKey, Type
+
+### Community 84 - "Common LISTENTRY MINIPAIRUNKNOWN"
+Cohesion: 0.20
+Nodes (6): _MINIPAIR_UNKNOWN, ListEntry, MiniportInterface, Name, PortInterface, PowerInterface
+
+### Community 85 - "Minwavertstream CMiniportWaveRT Minwavertstreamh"
+Cohesion: 0.20
+Nodes (7): CMiniportWaveRT, NotificationListEntry, _NotificationListEntry, ListEntry, NotificationEvent, PCMiniportWaveRT, PCMiniportWaveRTStream
+
+### Community 86 - "Readmemd"
+Cohesion: 0.25
+Nodes (9): Virtual Device Session Fields (expose_as_virtual_device, virtual_device_name), AstralAudio Shared-Memory Audio Bridge (\BaseNamedObjects\AstralAudio_Shm_v1), User-Mode Ring bridge_test.cpp, DebugView Kernel Diagnostics (AstralAudio: filter, IHVDRIVER 0x9), Microsoft Windows-driver-samples at bc620750 (MS-PL), Two-Endpoint PortCls/WaveRT Implementation, SHM ABI v1 (astral_shm.h, 66048 bytes, magic 1 to 3 claim), AstralAudio Stage 5 Virtual Audio Driver (AstralAudioVad, ROOT\ASTRALAUDIO_VAD) (+1 more)
+
+### Community 87 - "App Bindings HotkeyCallback HotkeyManager"
+Cohesion: 0.22
+Nodes (4): HotkeyCallback, HotkeyManager, HotkeySpec, HotkeyState
+
+### Community 89 - "Io Live Bestconfig Configuration"
+Cohesion: 0.32
+Nodes (5): best_config(), configuration(), open_sink(), Sink, negotiation_accepts_independent_rates()
+
+### Community 90 - "Plugin Host Module Vst3Error Call"
+Cohesion: 0.25
+Nodes (8): Vst3Error, Call, Config, Disconnected, Io, Layout, Library, Missing
+
+### Community 91 - "Readmemd Buildps1 RequireFile"
+Cohesion: 0.29
+Nodes (6): Windows 11 x64 Driver Build Tools (VS 2022 Build Tools, SDK/WDK 10.0.26100), Test Certificate Trust in Root and TrustedPublisher Stores, install_vm.ps1 Install/Update/Uninstall, Test Signing Activation (bcdedit, Secure Boot disabled), Driver Build and Install Troubleshooting (MSB8020, CERT_E_UNTRUSTEDROOT, MSB4062), Driver Install Verification (sc.exe query, Get-PnpDevice)
+
+### Community 94 - "App Readmemd Tauri Launch Mode WebView and Tray Lifecycle"
+Cohesion: 0.33
+Nodes (5): Embedded Mixer Frontend Build (Node 24, WebView2), Mixer Strip Interactions (rename, drag, keyboard, sends, presets), Tauri Launch Mode, WebView and Tray Lifecycle, AstralAudio HTML Entry Point (root div, /main.tsx module)
+
+### Community 96 - "App Mixer Drag Channel"
+Cohesion: 0.40
+Nodes (5): Drag, Channel, Plugin, Send, Slot
+
+### Community 99 - "Common GUID MODEANDDEFAULTFORMAT"
+Cohesion: 0.40
+Nodes (3): _MODE_AND_DEFAULT_FORMAT, DefaultFormat, Mode
+
+### Community 100 - "App Bindings Listmidiinputs Configure"
+Cohesion: 0.50
+Nodes (3): list_midi_inputs(), utf16_cstr(), list_midi_inputs()
+
+### Community 101 - "Minwavert CMiniportWaveRTStream Minwaverth"
+Cohesion: 0.50
+Nodes (3): CMiniportWaveRTStream, PCMiniportWaveRT, PCMiniportWaveRTStream
+
+### Community 103 - "App Cargo Astralapp Astralengine"
 Cohesion: 0.83
 Nodes (4): astral-app, astral-engine, astral-io, astral-plugin-host
 
+### Community 104 - "Plugin Host Preset Resolution Found"
+Cohesion: 0.67
+Nodes (3): Resolution, Found, MissingPlugin
+
 ## Knowledge Gaps
-- **104 isolated node(s):** `Default`, `Device`, `None`, `Buffer`, `Build` (+99 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 423 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **11 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **270 isolated node(s):** `Clap`, `Vst3`, `ChannelSolo`, `ChannelFxBypass`, `ChannelFader` (+265 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 807 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Vst3Plugin` connect `VST3 Parameter Edits & Buffers` to `Plugin Format Loaders`, `Engine AudioPlugin & FxSlot`, `CLAP Plugin Parameters`, `Plugin Host Loaders & Chain`, `VST3 Instance & Tests`, `VST3 Mirror & Editor Tests`?**
-  _High betweenness centrality (0.027) - this node is a cross-community bridge._
-- **Are the 13 inferred relationships involving `fail()` (e.g. with `main.tsx` and `App()`) actually correct?**
-  _`fail()` has 13 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Default`, `Device`, `None` to the rest of the system?**
-  _104 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Live Stream Capture & Config` be split into smaller, more focused modules?**
-  _Cohesion score 0.05058717253839205 - nodes in this community are weakly interconnected._
-- **Why does `ClapPlugin` connect `CLAP Plugin Lifecycle` to `Plugin Format Loaders`, `Engine AudioPlugin & FxSlot`, `CLAP Editor State & Hotkeys`, `Plugin Host Loaders & Chain`, `CLAP Host Processor`, `Hotkey Manager`, `CLAP Plugin Parameters`?**
-  _High betweenness centrality (0.022) - this node is a cross-community bridge._
-- **Are the 7 inferred relationships involving `LiveError` (e.g. with `fixed_buffer_rejection_retries_default()` and `group_bus_hybrid_capture_sums_with_sends_before_mode_and_fx()`) actually correct?**
-  _`LiveError` has 7 INFERRED edges - model-reasoned connections that need verification._
-- **Should `VST3 Parameter Edits & Buffers` be split into smaller, more focused modules?**
-  _Cohesion score 0.05707762557077625 - nodes in this community are weakly interconnected._
+- **Why does `PluginInfo` connect `Plugin Host Scanner PluginFormat Btreeset` to `Plugin Host Module MODE SAMPLE`, `App Mixer Checkmenuitembuilder Astralappsrcmixerrs`, `Plugin Host Preset Presetrs ChainPreset`, `Plugin Host Instance Drop Controller`, `App Mixer Deletescene Listscenes`, `Plugin Host Clap Audioportinfobuffer Clapaudiobuffer`, `Plugin Host Instance ComWrapper New`, `Plugin Host Module Cchar Modulers`, `Plugin Host Clap ClapPlugin Drop`, `Plugin Host Clap Activate Load`?**
+  _High betweenness centrality (0.024) - this node is a cross-community bridge._
+- **Are the 4 inferred relationships involving `CMiniportWaveRT` (e.g. with `CreateMiniportWaveRTSimpleAudioSample()` and `PropertyHandler_GenericPin()`) actually correct?**
+  _`CMiniportWaveRT` has 4 INFERRED edges - model-reasoned connections that need verification._
+- **What connects `Clap`, `Vst3`, `ChannelSolo` to the rest of the system?**
+  _270 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `Minwavertstream CMiniportWaveRTStream GetSignalProcessingMode` be split into smaller, more focused modules?**
+  _Cohesion score 0.029411764705882353 - nodes in this community are weakly interconnected._
+- **Why does `AudioPlugin` connect `Engine Library Latencysamples Reset` to `Plugin Host Module MODE SAMPLE`, `Engine Tests Output MixerGraph`, `Plugin Host Clap Audioportinfobuffer Clapaudiobuffer`, `Engine Tests Prepare Latencysamples`, `Plugin Host Library Load Format`, `Plugin Host Clap ClapPlugin Drop`, `Engine Tests Latent Latencysamples`?**
+  _High betweenness centrality (0.020) - this node is a cross-community bridge._
+- **Should `App Console ChannelMode ChannelPreset` be split into smaller, more focused modules?**
+  _Cohesion score 0.0763000852514919 - nodes in this community are weakly interconnected._
+- **Why does `CMiniportWaveRT` connect `Minwavert Acquireslock PADAPTERCOMMON` to `Minwavertstream GetPositions GetPresentationPosition`, `Micarraytopo In Inopt`, `Minwavert IsFormatSupported StreamClosed`, `Common Commonh ENDPOINTMINIPAIR`, `Minwavert IsBridgePin IsSystemCapturePin`, `Minwavert CMiniportWaveRT GetSystemPinId`, `Minwavert CMiniportWaveRTStream Minwaverth`?**
+  _High betweenness centrality (0.018) - this node is a cross-community bridge._

@@ -230,11 +230,6 @@ Return Value:
             (PVOID *)&m_PortEvents);
     }
 
-    if (NT_SUCCESS(ntStatus))
-    {
-        m_AdapterCommon->MixerReset();
-    }
-
     if (!NT_SUCCESS(ntStatus))
     {
         // clean up AdapterCommon
@@ -276,21 +271,21 @@ Return Value:
     {
         case KSPROPERTY_AUDIO_VOLUMELEVEL:
             ntStatus = PropertyHandler_Volume(
-                                m_AdapterCommon,
+                                &m_Hardware,
                                 PropertyRequest,
                                 m_DeviceMaxChannels);
             break;
 
         case KSPROPERTY_AUDIO_MUTE:
             ntStatus = PropertyHandler_Mute(
-                                m_AdapterCommon,
+                                &m_Hardware,
                                 PropertyRequest,
                                 m_DeviceMaxChannels);
             break;
 
         case KSPROPERTY_AUDIO_PEAKMETER2:
             ntStatus = PropertyHandler_PeakMeter2(
-                                m_AdapterCommon,
+                                &m_Hardware,
                                 PropertyRequest,
                                 m_DeviceMaxChannels);
             break;
@@ -355,13 +350,13 @@ Return Value:
 
             if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
             {
-                *pulMuxValue = m_AdapterCommon->MixerMuxRead();
+                *pulMuxValue = m_Hardware.GetMixerMux();
                 PropertyRequest->ValueSize = sizeof(ULONG);
                 ntStatus = STATUS_SUCCESS;
             }
             else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
             {
-                m_AdapterCommon->MixerMuxWrite(*pulMuxValue);
+                m_Hardware.SetMixerMux(*pulMuxValue);
                 ntStatus = STATUS_SUCCESS;
             }
             else if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -529,12 +524,12 @@ Return Value:
 
                     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
                     {
-                        *pbDevSpecific = m_AdapterCommon->bDevSpecificRead();
+                        *pbDevSpecific = m_Hardware.bGetDevSpecific();
                         PropertyRequest->ValueSize = sizeof(BOOL);
                     }
                     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
                     {
-                        m_AdapterCommon->bDevSpecificWrite(*pbDevSpecific);
+                        m_Hardware.bSetDevSpecific(*pbDevSpecific);
                     }
                     else
                     {
@@ -555,12 +550,12 @@ Return Value:
 
                     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
                     {
-                        *piDevSpecific = m_AdapterCommon->iDevSpecificRead();
+                        *piDevSpecific = m_Hardware.iGetDevSpecific();
                         PropertyRequest->ValueSize = sizeof(int);
                     }
                     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
                     {
-                        m_AdapterCommon->iDevSpecificWrite(*piDevSpecific);
+                        m_Hardware.iSetDevSpecific(*piDevSpecific);
                     }
                     else
                     {
@@ -581,12 +576,12 @@ Return Value:
 
                     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
                     {
-                        *puiDevSpecific = m_AdapterCommon->uiDevSpecificRead();
+                        *puiDevSpecific = m_Hardware.uiGetDevSpecific();
                         PropertyRequest->ValueSize = sizeof(UINT);
                     }
                     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
                     {
-                        m_AdapterCommon->uiDevSpecificWrite(*puiDevSpecific);
+                        m_Hardware.uiSetDevSpecific(*puiDevSpecific);
                     }
                     else
                     {
