@@ -388,3 +388,131 @@ fn sink_playback_resamples_and_silences_on_starvation() -> Result<(), LiveError>
     assert_eq!(tail[63], 0.);
     Ok(())
 }
+
+#[test]
+fn select_clock_falls_back_to_timer_without_48k_endpoint() {
+    assert_eq!(
+        select_clock(&[Some(44100)], Some(44100), false, true),
+        ClockChoice::Timer(48000)
+    );
+    assert_eq!(
+        select_clock(&[Some(96000)], Some(96000), false, true),
+        ClockChoice::Timer(48000)
+    );
+    assert_eq!(
+        select_clock(&[], None, false, true),
+        ClockChoice::Timer(48000)
+    );
+    assert_eq!(
+        select_clock(&[Some(44100)], Some(44100), true, true),
+        ClockChoice::VirtualDevice
+    );
+    assert_eq!(
+        select_clock(&[Some(44100)], Some(48000), true, true),
+        ClockChoice::Default
+    );
+    assert_eq!(
+        select_clock(&[Some(44100), Some(48000)], Some(44100), false, true),
+        ClockChoice::Bound(1)
+    );
+    assert_eq!(
+        select_clock(&[Some(44100)], Some(48000), false, false),
+        ClockChoice::Bound(0)
+    );
+    assert_eq!(
+        select_clock(&[None], Some(96000), false, false),
+        ClockChoice::Default
+    );
+    assert_eq!(
+        select_clock(&[], None, false, false),
+        ClockChoice::Timer(48000)
+    );
+}
+
+#[test]
+fn capture_and_sink_resample_96k_and_44k_through_48k_mixer() -> Result<(), LiveError> {
+    let stats = Stats::default();
+    let (mut in_tx, in_rx) = RingBuffer::new(4096);
+    let (sink_tx, sink_rx) = RingBuffer::new(4096);
+    let (mut ui, graph) = MixerGraph::new(
+        vec![FxChain::new(vec![], 48000, 256)?],
+        vec![FxChain::new(vec![], 48000, 256)?],
+    )?;
+    ui.route(vec![Route::new(0, 0)])?;
+    let mut playback = Playback {
+        cables: cables::pool(256).1,
+        captures: vec![CaptureSlot {
+            rx: in_rx,
+            converter: StereoResampler::new(96000, 48000)?,
+            scratch: vec![[0.; 2]; 256],
+        }],
+        feeds: vec![StripFeed {
+            target: FeedTarget::Input(0),
+            capture: Some(0),
+        }],
+        graph,
+        outputs: vec![],
+        sinks: vec![OutputSink {
+            buses: vec![0],
+            tx: sink_tx,
+            scratch: vec![[0.; 2]; 256],
+        }],
+        channels: 2,
+        block: 256,
+    };
+    let mut sink = SinkPlayback {
+        rx: sink_rx,
+        converter: StereoResampler::new(48000, 44100)?,
+        channels: 2,
+    };
+    // Feed 10 blocks of 96 kHz stereo sine (512 input frames = 256 mixer frames per block).
+    let mut silent = [0.; 512];
+    let mut rendered = [0.; 470];
+    let mut peak = 0_f32;
+    for block in 0..10 {
+        let mut samples = Vec::with_capacity(1024);
+        for i in 0..512 {
+            let phase = (block * 512 + i) as f32 * 0.05;
+            let x = 0.5 * phase.sin();
+            samples.push(x);
+            samples.push(-x);
+        }
+        capture(&samples, 2, &mut in_tx, &stats);
+        playback.render(&mut silent, &stats);
+        sink.render(&mut rendered);
+        for &s in &rendered {
+            assert!(s.is_finite() && s.abs() <= 0.51);
+            peak = peak.max(s.abs());
+        }
+    }
+    assert!(peak > 0.45);
+    assert_eq!(stats.read(1.).underruns, 0);
+    assert_eq!(stats.read(1.).overruns, 0);
+    Ok(())
+}
+
+#[test]
+fn clock_thread_renders_at_48k_and_stops_cleanly() -> Result<(), LiveError> {
+    let stats = Arc::new(Stats::default());
+    let (mut ui, graph) = MixerGraph::new(
+        vec![FxChain::new(vec![], 48000, 256)?],
+        vec![FxChain::new(vec![], 48000, 256)?],
+    )?;
+    ui.route(vec![Route::new(0, 0)])?;
+    let playback = Playback {
+        cables: cables::pool(256).1,
+        captures: vec![],
+        feeds: vec![],
+        graph,
+        outputs: vec![],
+        sinks: vec![],
+        channels: 2,
+        block: 256,
+    };
+    let clock = ClockThread::start(playback, Arc::clone(&stats), 48000, 256, 2)?;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    clock.stop();
+    let diag = stats.read(diagnostics::calibrate());
+    assert!(diag.output_us.is_some());
+    Ok(())
+}

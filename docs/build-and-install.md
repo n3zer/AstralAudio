@@ -66,7 +66,7 @@ cargo test --workspace
 ```
 
 Current verified suite counts (Windows 11 x64):
-- Rust workspace: **143 passed, 8 ignored** (`astral-app`: 50 passed / 1 ignored; `astral-engine`: 27 passed; `astral-io`: 26 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 11 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+- Rust workspace: **148 passed, 8 ignored** (`astral-app`: 50 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 29 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests
@@ -103,7 +103,7 @@ These tests are marked `#[ignore]` because they require hardware/driver setup, m
   zig cc -x c++ -std=c++17 -O2 driver/sysvad/bridge_test.cpp -o bridge_test.exe
   .\bridge_test.exe
   ```
-- **60-second headless glitch test** (requires `AstralAudioVad` ABI v2, 48 kHz playback clock, mixer closed):
+- **60-second headless glitch test** (requires `AstralAudioVad` ABI v2 and mixer closed; physical endpoints at non-48 kHz rates are resampled automatically):
   ```powershell
   cargo run --release -p astral-io --example glitch_test -- --seconds 60 --pairs 1:4,2:5,3:6 --events target/glitch-60.csv --wav target/glitch-60.wav
   ```

@@ -404,7 +404,7 @@ pub struct Insert {
 }
 impl Insert {
     pub fn load(binary: &Path, slot: &mut PresetSlot, rate: u32, max: usize) -> Result<Self> {
-        let (audio, attach) = AudioClient::create_polling(
+        let (audio, attach) = AudioClient::create(
             rate,
             max.try_into()
                 .map_err(|_| std::io::ErrorKind::InvalidInput)

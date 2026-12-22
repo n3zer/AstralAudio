@@ -14,7 +14,13 @@ use cpal::{
 pub use diagnostics::{Diagnostics, DurationUs};
 use diagnostics::{Stats, counter};
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{
+        AtomicBool,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -35,6 +41,8 @@ pub enum LiveError {
     Build(#[from] cpal::BuildStreamError),
     #[error(transparent)]
     Play(#[from] cpal::PlayStreamError),
+    #[error("failed to start fallback audio clock: {0}")]
+    Clock(#[from] std::io::Error),
     #[error(transparent)]
     Chain(#[from] ChainError),
     #[error(transparent)]
@@ -377,9 +385,239 @@ fn configuration(ranges: impl Iterator<Item = Range>) -> Option<StreamConfig> {
         .min_by_key(|c| (c.channels.abs_diff(2), c.sample_rate.0.abs_diff(48000)))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ClockChoice {
+    /// Use the bound device at `devices[index]` directly as the primary output stream.
+    Bound(usize),
+    /// Drive the mixer silently from the OS default output device.
+    Default,
+    /// Drive the mixer silently from the AstralAudio Virtual Audio Device playback endpoint.
+    VirtualDevice,
+    /// Drive the mixer from a host-side monotonic drift-compensated timer thread at `rate` Hz.
+    Timer(u32),
+}
+
+fn select_clock(
+    device_rates: &[Option<u32>],
+    default_output_rate: Option<u32>,
+    has_48k_virtual_device: bool,
+    needs_48k: bool,
+) -> ClockChoice {
+    let target = crate::shm::v2::SAMPLE_RATE;
+    let compatible = |rate: u32| !needs_48k || rate == target;
+    if let Some(index) = device_rates
+        .iter()
+        .position(|rate| rate.is_some_and(compatible))
+    {
+        return ClockChoice::Bound(index);
+    }
+    if needs_48k {
+        if default_output_rate.is_some_and(compatible) {
+            ClockChoice::Default
+        } else if has_48k_virtual_device {
+            ClockChoice::VirtualDevice
+        } else {
+            ClockChoice::Timer(target)
+        }
+    } else if default_output_rate.is_some() {
+        ClockChoice::Default
+    } else {
+        // Cable-only or headless setups without a physical output still run at 48 kHz.
+        ClockChoice::Timer(target)
+    }
+}
+
+#[cfg(windows)]
+struct WinClockSleeper {
+    timer: windows_sys::Win32::Foundation::HANDLE,
+    stop_event: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for WinClockSleeper {}
+
+#[cfg(windows)]
+impl WinClockSleeper {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW,
+            TIMER_ALL_ACCESS,
+        };
+        let timer = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+        if timer.is_null() {
+            return None;
+        }
+        let stop_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if stop_event.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(timer) };
+            return None;
+        }
+        Some(Self { timer, stop_event })
+    }
+
+    fn wait_for(&self, duration: std::time::Duration) {
+        use windows_sys::Win32::System::Threading::{
+            INFINITE, SetWaitableTimer, WaitForMultipleObjects,
+        };
+        let ticks = duration.as_nanos().div_ceil(100).clamp(1, i64::MAX as u128) as i64;
+        let due = -ticks;
+        let armed = unsafe { SetWaitableTimer(self.timer, &due, 0, None, std::ptr::null(), 0) };
+        if armed == 0 {
+            std::thread::park_timeout(duration);
+            return;
+        }
+        let handles = [self.stop_event, self.timer];
+        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinClockSleeper {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.stop_event);
+            windows_sys::Win32::Foundation::CloseHandle(self.timer);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct StopSignal(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for StopSignal {}
+
+#[cfg(windows)]
+impl StopSignal {
+    fn from_sleeper(sleeper: &WinClockSleeper) -> Option<Self> {
+        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut dup = std::ptr::null_mut();
+        let proc = unsafe { GetCurrentProcess() };
+        let ok = unsafe {
+            DuplicateHandle(
+                proc,
+                sleeper.stop_event,
+                proc,
+                &mut dup,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        (ok != 0 && !dup.is_null()).then_some(Self(dup))
+    }
+
+    fn signal(&self) {
+        unsafe {
+            windows_sys::Win32::System::Threading::SetEvent(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StopSignal {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+struct ClockThread {
+    stop: Arc<AtomicBool>,
+    #[cfg(windows)]
+    signal: Option<StopSignal>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ClockThread {
+    fn start(
+        mut playback: Playback,
+        stats: Arc<Stats>,
+        sample_rate: u32,
+        block: usize,
+        channels: usize,
+    ) -> Result<Self, std::io::Error> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        #[cfg(windows)]
+        let sleeper = WinClockSleeper::new();
+        #[cfg(windows)]
+        let signal = sleeper.as_ref().and_then(StopSignal::from_sleeper);
+        let period = std::time::Duration::from_secs_f64(block as f64 / f64::from(sample_rate));
+        let handle = std::thread::Builder::new()
+            .name("astral-clock".into())
+            .spawn(move || {
+                // Allocate once before entering the audio render loop.
+                let mut buffer = vec![0_f32; block * channels];
+                let mut next = std::time::Instant::now() + period;
+                while !flag.load(Acquire) {
+                    playback.render(&mut buffer, &stats);
+                    let now = std::time::Instant::now();
+                    if next > now {
+                        let remaining = next - now;
+                        #[cfg(windows)]
+                        if let Some(ref s) = sleeper {
+                            s.wait_for(remaining);
+                        } else {
+                            std::thread::park_timeout(remaining);
+                        }
+                        #[cfg(not(windows))]
+                        std::thread::park_timeout(remaining);
+                    } else if now - next > period * 4 {
+                        // Resync after sleep/stall instead of bursting catch-up blocks.
+                        next = now;
+                    }
+                    next += period;
+                }
+            })?;
+        Ok(Self {
+            stop,
+            #[cfg(windows)]
+            signal,
+            handle: Some(handle),
+        })
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Release);
+        #[cfg(windows)]
+        if let Some(ref signal) = self.signal {
+            signal.signal();
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+
+    fn stop(mut self) {
+        self.shutdown();
+    }
+}
+
+impl Drop for ClockThread {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+enum OutputDriver {
+    Stream(cpal::Stream),
+    Timer(ClockThread),
+}
+
 pub struct LiveStream {
     cables: cables::PoolControl,
-    output: cpal::Stream,
+    output: OutputDriver,
     inputs: Vec<cpal::Stream>,
     sinks: Vec<cpal::Stream>,
     pub control: MixerControl,
@@ -517,47 +755,78 @@ impl LiveStream {
             })
             .collect();
         let needs_48k = routes != CableRoutes::default();
-        let compatible = |config: &StreamConfig| {
-            !needs_48k || config.sample_rate.0 == crate::shm::v2::SAMPLE_RATE
-        };
-        let primary = devices
+        let device_rates: Vec<Option<u32>> = devices
             .iter()
-            .position(|entry| entry.as_ref().is_some_and(|(_, config)| compatible(config)));
-        let (output, mut oc) = match primary.and_then(|p| devices[p].clone()) {
-            Some(found) => found,
-            // A shared-mode hardware endpoint can be fixed at 44.1 kHz. Drive
-            // the graph silently at the ABI rate and resample bound sinks below.
-            None if needs_48k => {
-                let clock = |device: cpal::Device| {
+            .map(|entry| entry.as_ref().map(|(_, config)| config.sample_rate.0))
+            .collect();
+        let default_clock = default_output.as_ref().and_then(|device| {
+            let config = configuration(device.supported_output_configs().ok()?)?;
+            Some((device.clone(), config))
+        });
+        let default_output_rate = default_clock
+            .as_ref()
+            .map(|(_, config)| config.sample_rate.0);
+        let need_virtual_probe = needs_48k
+            && !device_rates.contains(&Some(crate::shm::v2::SAMPLE_RATE))
+            && default_output_rate != Some(crate::shm::v2::SAMPLE_RATE);
+        let virtual_clock = if need_virtual_probe {
+            host.output_devices().ok().and_then(|mut list| {
+                list.find_map(|device| {
+                    if !device
+                        .name()
+                        .is_ok_and(|n| n.contains("AstralAudio Virtual Audio Device"))
+                    {
+                        return None;
+                    }
                     let config = configuration(device.supported_output_configs().ok()?)?;
-                    compatible(&config).then_some((device, config))
-                };
-                default_output
-                    .and_then(clock)
-                    .or_else(|| {
-                        host.output_devices()
-                            .ok()?
-                            .filter(|device| {
-                                device
-                                    .name()
-                                    .is_ok_and(|n| n.contains("AstralAudio Virtual Audio Device"))
-                            })
-                            .find_map(clock)
-                    })
-                    .ok_or(CableError::Rate)?
+                    (config.sample_rate.0 == crate::shm::v2::SAMPLE_RATE)
+                        .then_some((device, config))
+                })
+            })
+        } else {
+            None
+        };
+        let clock_choice = select_clock(
+            &device_rates,
+            default_output_rate,
+            virtual_clock.is_some(),
+            needs_48k,
+        );
+        let timer_config = |rate| StreamConfig {
+            channels: 2,
+            sample_rate: cpal::SampleRate(rate),
+            buffer_size: BufferSize::Fixed(preferred),
+        };
+        let (primary, clock_device, mut oc) = match clock_choice {
+            ClockChoice::Bound(p) => {
+                if let Some((device, config)) = devices[p].clone() {
+                    (Some(p), Some(device), config)
+                } else {
+                    (None, None, timer_config(crate::shm::v2::SAMPLE_RATE))
+                }
             }
-            // No bound device is usable: clock the mixer from the default device silently.
-            None => {
-                let device = default_output.ok_or(LiveError::Missing("output"))?;
-                let config = configuration(device.supported_output_configs()?)
-                    .ok_or(LiveError::NoFormat("output"))?;
-                (device, config)
+            ClockChoice::Default => {
+                if let Some((device, config)) = default_clock {
+                    (None, Some(device), config)
+                } else {
+                    (None, None, timer_config(crate::shm::v2::SAMPLE_RATE))
+                }
             }
+            ClockChoice::VirtualDevice => {
+                if let Some((device, config)) = virtual_clock {
+                    (None, Some(device), config)
+                } else {
+                    (None, None, timer_config(crate::shm::v2::SAMPLE_RATE))
+                }
+            }
+            // No compatible 48 kHz endpoint (or no physical output): run the
+            // mixer on a monotonic timer and resample all physical endpoints.
+            ClockChoice::Timer(rate) => (None, None, timer_config(rate)),
         };
         let sample_rate = oc.sample_rate.0;
         let block = preferred as usize;
         let scale = diagnostics::calibrate();
-        with_fallback(preferred, |buffer| {
+        let mut build_stream = |buffer: BufferSize| -> Result<Self, LiveError> {
             oc.buffer_size = buffer;
             let (control, graph) = build(sample_rate, block)?;
             let stats = Arc::new(Stats::default());
@@ -757,10 +1026,6 @@ impl LiveStream {
             }
             missing_outputs.sort_unstable();
 
-            // WASAPI stops its stream on the first backend error. Transfer the
-            // owned error to the control thread separately from audio frames.
-            let (mut oe, output_errors) = RingBuffer::new(8);
-            errors.push(output_errors);
             let playback_stats = Arc::clone(&stats);
             let (mut cables, pool) = cables::pool(block);
             cables.publish(routes, sample_rate)?;
@@ -774,19 +1039,34 @@ impl LiveStream {
                 channels: usize::from(oc.channels),
                 block,
             };
-            let output_stream = output.build_output_stream(
-                &oc,
-                move |data: &mut [f32], _| playback.render(data, &playback_stats),
-                move |err| {
-                    let _ = oe.push(err);
-                },
-                None,
-            )?;
-            output_stream.play()?;
+            let output_driver = if let Some(ref output) = clock_device {
+                // WASAPI stops its stream on the first backend error. Transfer the
+                // owned error to the control thread separately from audio frames.
+                let (mut oe, output_errors) = RingBuffer::new(8);
+                errors.push(output_errors);
+                let stream = output.build_output_stream(
+                    &oc,
+                    move |data: &mut [f32], _| playback.render(data, &playback_stats),
+                    move |err| {
+                        let _ = oe.push(err);
+                    },
+                    None,
+                )?;
+                stream.play()?;
+                OutputDriver::Stream(stream)
+            } else {
+                OutputDriver::Timer(ClockThread::start(
+                    playback,
+                    playback_stats,
+                    sample_rate,
+                    block,
+                    usize::from(oc.channels),
+                )?)
+            };
             Ok(Self {
                 cables,
                 inputs: input_streams,
-                output: output_stream,
+                output: output_driver,
                 sinks: sink_streams,
                 control,
                 input_sample_rate: if first_input_rate == 0 {
@@ -809,12 +1089,23 @@ impl LiveStream {
                 errors,
                 sink_errors,
             })
-        })
+        };
+        if clock_device.is_some() {
+            with_fallback(preferred, build_stream)
+        } else {
+            build_stream(BufferSize::Fixed(preferred))
+        }
     }
 
     /// Stop all devices and release callback state before returning.
     pub fn stop(self) -> Result<(), cpal::PauseStreamError> {
-        let mut result = self.output.pause();
+        let mut result = match self.output {
+            OutputDriver::Stream(stream) => stream.pause(),
+            OutputDriver::Timer(clock) => {
+                clock.stop();
+                Ok(())
+            }
+        };
         for stream in self.inputs.iter().chain(&self.sinks) {
             result = result.and(stream.pause());
         }

@@ -41,11 +41,14 @@ setting.
   distinct from `Global\AstralAudio_Shm_v2`) with a `256`-slot SPSC
   parameter-edit ring (`ParamChange { id: u32, value: f64 }`),
   `sidechain_present: AtomicU32` flag, and **6 preallocated stereo `f32` planes**
-  (2 main input + 2 main output + `sc_left`/`sc_right` key input). Supports both
-  Win32 auto-reset events (`AudioClient::create()`) and counter-only polling
-  (`AudioClient::create_polling()`). `Insert::load()` currently selects polling
-  mode to avoid OS millisecond timer tick rounding (worker idles with a `100 µs`
-  sleep when no block is pending).
+  (2 main input + 2 main output + `sc_left`/`sc_right` key input). `Insert::load()`
+  selects **hybrid event-driven waiting** (`AudioClient::create()`): after
+  processing a block, the worker spins briefly (`WORKER_SPIN_BUDGET = 250 µs`),
+  then sleeps in `WaitForSingleObject(ready, WORKER_EVENT_WAIT_MS = 100)` on a
+  Win32 named auto-reset event (dropping idle wakeups from ~10,000/s to ~10/s,
+  with instant wake on `Worker::drop`). Counter-only polling
+  (`AudioClient::create_polling()`, sleeping `1 ms` when idle) remains available
+  in `src/shm.rs`.
 - **Sidechain (`kAux`) transport (`src/protocol.rs`, `src/audio.rs`, `src/insert.rs`)**:
   `Payload::Info` reports `has_sidechain`, exposed via `Insert::has_sidechain()`
   and `Handle::has_sidechain()`. `Insert::process_with_sidechain` copies key
@@ -57,10 +60,9 @@ setting.
   `Insert::process_with_sidechain` uses a `4 ms` timeout further clamped to
   `75%` of the current block duration (`4.0 ms` at 256 frames / 48 kHz). Any
   timeout, short slice, stale completion, fault, or non-`Ready` state falls
-  back immediately to dry passthrough and increments `bypass_count()`. Measured
-  round-trip overhead at 48 kHz / 256 frames is `~5.8 µs` median / `~10.2 µs`
-  P99 (local debug `tests/audio.rs::round_trip`: `7.4 µs` median / `9.8 µs` P95 /
-  `12.7 µs` P99, 0 bypasses).
+  back immediately to dry passthrough and increments `bypass_count()`. Latest
+  verified `tests/audio.rs::round_trip` latency at 48 kHz / 256 frames is
+  `1 µs` median / `1.1 µs` P95 / `1.1 µs` P99 with `0` bypasses.
 - **Crash/hang detection, state caching & reload (`src/insert.rs`)**:
   The supervisor polls every `100 ms` for process exit, `probe.faulted()`, and
   stuck `request_seq` (`> 2 s`). Last-known-good `Vst3State` is cached on load,

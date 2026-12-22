@@ -1,7 +1,8 @@
 {
   "name": "astral-mixer",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "author": "nez3r <kirill.mel07@gmail.com>",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "type": "module",
   "scripts": {

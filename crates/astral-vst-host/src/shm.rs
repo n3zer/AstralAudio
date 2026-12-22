@@ -11,6 +11,9 @@ use std::{
 const MAGIC: u32 = u32::from_le_bytes(*b"AVST");
 const VERSION: u32 = 3;
 const CAP: u32 = 256;
+// Stay responsive for back-to-back blocks before parking on the named event.
+const WORKER_SPIN_BUDGET: Duration = Duration::from_micros(250);
+const WORKER_EVENT_WAIT_MS: u32 = 100;
 #[repr(u32)]
 #[derive(Clone, Copy)]
 enum State {
@@ -147,7 +150,7 @@ impl Event {
 struct View {
     base: NonNull<Header>,
     _mapping: OwnedHandle,
-    ready: Event,
+    ready: Arc<Event>,
     done: Event,
     stride: usize,
 }
@@ -167,7 +170,7 @@ impl View {
         }
         let size = size_of::<Header>() + 6 * max as usize * size_of::<f32>();
         let name = wide(names[0])?;
-        let ready = Event::new(names[1], create)?;
+        let ready = Arc::new(Event::new(names[1], create)?);
         let done = Event::new(names[2], create)?;
         const WRITE: u32 = 2;
         unsafe {
@@ -233,11 +236,13 @@ pub enum Render {
 
 pub struct Worker {
     stop: Arc<AtomicBool>,
+    wake: Arc<Event>,
     thread: Option<thread::JoinHandle<View>>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Release);
+        self.wake.signal();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -295,29 +300,39 @@ impl Worker {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let quitting = Arc::clone(&stop);
+        let wake = Arc::clone(&view.ready);
         let thread = thread::Builder::new()
             .name("vst-audio".into())
             .spawn(move || {
                 let h = view.header();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut spin_until: Option<Instant> = None;
                     while !quitting.load(Acquire) {
-                        let polling = h.polling.load(Acquire);
-                        if !polling {
-                            match view.ready.wait(10) {
-                                258 => continue, // WAIT_TIMEOUT
-                                0 => {}
+                        // Acquire pairs with the parent publishing all input planes.
+                        let mut seq = h.request_seq.load(Acquire);
+                        if seq == h.completed_seq.load(Relaxed) {
+                            // Spin briefly only after processing a block so idle workers sleep.
+                            if let Some(deadline) = spin_until {
+                                if Instant::now() < deadline {
+                                    std::hint::spin_loop();
+                                    continue;
+                                }
+                                spin_until = None;
+                            }
+                            if h.polling.load(Acquire) {
+                                thread::sleep(Duration::from_millis(1));
+                                continue;
+                            }
+                            match view.ready.wait(WORKER_EVENT_WAIT_MS) {
+                                0 | 258 => continue, // WAIT_OBJECT_0 | WAIT_TIMEOUT
                                 _ => return State::Faulted,
                             }
                         }
-                        // Acquire pairs with the parent publishing all input planes.
-                        let seq = h.request_seq.load(Acquire);
+                        seq = h.request_seq.load(Acquire);
                         if seq == h.completed_seq.load(Relaxed) {
-                            // Idle outside render without burning a core per insert.
-                            if polling {
-                                thread::sleep(Duration::from_micros(100));
-                            }
                             continue;
                         }
+                        let polling = h.polling.load(Acquire);
                         h.worker_state.store(State::Processing as u32, Release);
                         let n = (h.num_frames.load(Relaxed) as usize).min(view.stride);
                         let sc_present = h.sidechain_present.load(Relaxed) != 0;
@@ -355,6 +370,7 @@ impl Worker {
                         if !polling && !view.done.signal() {
                             return State::Faulted;
                         }
+                        spin_until = Some(Instant::now() + WORKER_SPIN_BUDGET);
                     }
                     State::ShuttingDown
                 }));
@@ -365,6 +381,7 @@ impl Worker {
             })?;
         Ok(Self {
             stop,
+            wake,
             thread: Some(thread),
         })
     }
@@ -637,7 +654,7 @@ mod tests {
     }
     #[test]
     fn sidechain_crosses_shm_and_none_stays_silent() -> io::Result<()> {
-        let (mut client, request) = AudioClient::create_polling(48000, 256)?;
+        let (mut client, request) = AudioClient::create(48000, 256)?;
         let worker = Worker::attach_with_sidechain(&request, 48000, 256, |left, right, key, _| {
             if let Some((kl, kr)) = key {
                 left.copy_from_slice(kl);
@@ -681,6 +698,28 @@ mod tests {
         assert_eq!((l, r), ([0.2; 256], [-0.3; 256]));
         assert_eq!(client.bypass_count(), 1);
         drop(worker);
+        Ok(())
+    }
+
+    #[test]
+    fn hybrid_worker_drops_immediately_while_idle() -> io::Result<()> {
+        let (_client, request) = AudioClient::create(48000, 256)?;
+        let calls = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&calls);
+        let worker = Worker::attach(&request, 48000, 256, move |_, _, _| {
+            count.fetch_add(1, Relaxed);
+            Render::Processed
+        })?;
+        // Wait past the initial idle interval so the worker is parked in WaitForSingleObject.
+        thread::sleep(Duration::from_millis(120));
+        let start = Instant::now();
+        drop(worker);
+        let elapsed = start.elapsed();
+        assert_eq!(calls.load(Relaxed), 0);
+        assert!(
+            elapsed < Duration::from_millis(40),
+            "idle drop took {elapsed:?}"
+        );
         Ok(())
     }
 

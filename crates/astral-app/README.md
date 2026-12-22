@@ -42,7 +42,8 @@ from the workspace root with
 ### Headless glitch test
 
 Close the mixer and stop other audio on the selected cables. Run from the
-workspace root with AstralAudioVad ABI v2 and a 48 kHz playback clock.
+workspace root with AstralAudioVad ABI v2 (non-48 kHz physical endpoints are
+resampled automatically on the host side).
 
 ```powershell
 cargo run --release -p astral-io --example glitch_test -- --seconds 60 --pairs 1:4,2:5,3:6 --events target/glitch-60.csv --wav target/glitch-60.wav

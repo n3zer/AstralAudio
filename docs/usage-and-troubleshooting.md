@@ -89,14 +89,9 @@ Transient per-app endpoint overrides are reset on clean exit (`Quit` in the tray
 
 ### Windows Default Device Changes Do Not Rebind (or Rebind Is Deferred)
 
-`astral-app` watches `eConsole` render/capture default-device changes via `IMMNotificationClient` (`crates/astral-io/src/default_watch.rs`), debounces bursts for `350 ms`, and automatically restarts affected `OutputSource::Default` / non-cable-overridden `InputSource::Default` streams while preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables.
+`astral-app` watches `eConsole` render/capture default-device changes via `IMMNotificationClient` (`crates/astral-io/src/default_watch.rs`), debounces bursts for `350 ms`, and automatically restarts affected `OutputSource::Default` / non-cable-overridden `InputSource::Default` streams (including across 44.1 / 48 / 96 kHz sample-rate transitions) while preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables.
 - If an **in-process** plugin editor is open, rebind is intentionally deferred until the editor closes.
 - If the watcher fails to register (logged as `[default-watch] unavailable: ...` on `stderr`), click **Stop Engine** then **Start Engine** in **Settings → Audio**.
-
-### Virtual Cables Fail with `virtual cables require a 48 kHz playback clock`
-
-`AstralAudioVad` supports only **48,000 Hz stereo**. If your hardware playback device is fixed at another rate (e.g., 44.1 kHz) and no 48 kHz default output or `AstralAudio Virtual Audio Device` endpoint is available as the clock source, enabling a virtual cable returns `CableError::Rate`.
-- **Fix**: Set your Windows playback endpoint (or default output) to **48000 Hz** in Sound Control Panel → Advanced, or leave an `AstralAudio Virtual Audio Device` playback endpoint enabled at 48 kHz so `LiveStream` can use it as a silent clock and resample hardware sinks.
 
 ### `All 8 virtual cables are in use` or Cable Conflicts
 
