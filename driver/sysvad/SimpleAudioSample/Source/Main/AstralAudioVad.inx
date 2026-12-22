@@ -594,50 +594,50 @@ AstralAudioVad_SA.DeviceDesc="AstralAudio Virtual Audio Device"
 AstralAudioVad.SvcDesc="AstralAudio Virtual Audio Device Driver"
 
 ;; friendly names
-AstralAudioVad.WaveSpeaker.szPname="Astral Virtual Output 1"
-AstralAudioVad.TopologySpeaker.szPname="Astral Virtual Output 1"
+AstralAudioVad.WaveSpeaker.szPname="AstralAudio Virtual Cable 1 (Render)"
+AstralAudioVad.TopologySpeaker.szPname="AstralAudio Virtual Cable 1 (Render)"
 
-AstralAudioVad.WaveMicArray1.szPname="Astral Virtual Mic 1"
-AstralAudioVad.TopologyMicArray1.szPname="Astral Virtual Mic 1"
+AstralAudioVad.WaveMicArray1.szPname="AstralAudio Virtual Cable 1 (Capture)"
+AstralAudioVad.TopologyMicArray1.szPname="AstralAudio Virtual Cable 1 (Capture)"
 
-AstralAudioVad.WaveSpeaker2.szPname="Astral Virtual Output 2"
-AstralAudioVad.TopologySpeaker2.szPname="Astral Virtual Output 2"
+AstralAudioVad.WaveSpeaker2.szPname="AstralAudio Virtual Cable 2 (Render)"
+AstralAudioVad.TopologySpeaker2.szPname="AstralAudio Virtual Cable 2 (Render)"
 
-AstralAudioVad.WaveMicArray2.szPname="Astral Virtual Mic 2"
-AstralAudioVad.TopologyMicArray2.szPname="Astral Virtual Mic 2"
+AstralAudioVad.WaveMicArray2.szPname="AstralAudio Virtual Cable 2 (Capture)"
+AstralAudioVad.TopologyMicArray2.szPname="AstralAudio Virtual Cable 2 (Capture)"
 
-AstralAudioVad.WaveSpeaker3.szPname="AstralAudio Virtual Cable 3"
-AstralAudioVad.TopologySpeaker3.szPname="AstralAudio Virtual Cable 3"
+AstralAudioVad.WaveSpeaker3.szPname="AstralAudio Virtual Cable 3 (Render)"
+AstralAudioVad.TopologySpeaker3.szPname="AstralAudio Virtual Cable 3 (Render)"
 
-AstralAudioVad.WaveMicArray3.szPname="AstralAudio Virtual Cable 3"
-AstralAudioVad.TopologyMicArray3.szPname="AstralAudio Virtual Cable 3"
+AstralAudioVad.WaveMicArray3.szPname="AstralAudio Virtual Cable 3 (Capture)"
+AstralAudioVad.TopologyMicArray3.szPname="AstralAudio Virtual Cable 3 (Capture)"
 
-AstralAudioVad.WaveSpeaker4.szPname="AstralAudio Virtual Cable 4"
-AstralAudioVad.TopologySpeaker4.szPname="AstralAudio Virtual Cable 4"
+AstralAudioVad.WaveSpeaker4.szPname="AstralAudio Virtual Cable 4 (Render)"
+AstralAudioVad.TopologySpeaker4.szPname="AstralAudio Virtual Cable 4 (Render)"
 
-AstralAudioVad.WaveMicArray4.szPname="AstralAudio Virtual Cable 4"
-AstralAudioVad.TopologyMicArray4.szPname="AstralAudio Virtual Cable 4"
+AstralAudioVad.WaveMicArray4.szPname="AstralAudio Virtual Cable 4 (Capture)"
+AstralAudioVad.TopologyMicArray4.szPname="AstralAudio Virtual Cable 4 (Capture)"
 
-AstralAudioVad.WaveSpeaker5.szPname="AstralAudio Virtual Cable 5"
-AstralAudioVad.TopologySpeaker5.szPname="AstralAudio Virtual Cable 5"
+AstralAudioVad.WaveSpeaker5.szPname="AstralAudio Virtual Cable 5 (Render)"
+AstralAudioVad.TopologySpeaker5.szPname="AstralAudio Virtual Cable 5 (Render)"
 
-AstralAudioVad.WaveMicArray5.szPname="AstralAudio Virtual Cable 5"
-AstralAudioVad.TopologyMicArray5.szPname="AstralAudio Virtual Cable 5"
+AstralAudioVad.WaveMicArray5.szPname="AstralAudio Virtual Cable 5 (Capture)"
+AstralAudioVad.TopologyMicArray5.szPname="AstralAudio Virtual Cable 5 (Capture)"
 
-AstralAudioVad.WaveSpeaker6.szPname="AstralAudio Virtual Cable 6"
-AstralAudioVad.TopologySpeaker6.szPname="AstralAudio Virtual Cable 6"
+AstralAudioVad.WaveSpeaker6.szPname="AstralAudio Virtual Cable 6 (Render)"
+AstralAudioVad.TopologySpeaker6.szPname="AstralAudio Virtual Cable 6 (Render)"
 
-AstralAudioVad.WaveMicArray6.szPname="AstralAudio Virtual Cable 6"
-AstralAudioVad.TopologyMicArray6.szPname="AstralAudio Virtual Cable 6"
+AstralAudioVad.WaveMicArray6.szPname="AstralAudio Virtual Cable 6 (Capture)"
+AstralAudioVad.TopologyMicArray6.szPname="AstralAudio Virtual Cable 6 (Capture)"
 
-AstralAudioVad.WaveSpeaker7.szPname="AstralAudio Virtual Cable 7"
-AstralAudioVad.TopologySpeaker7.szPname="AstralAudio Virtual Cable 7"
+AstralAudioVad.WaveSpeaker7.szPname="AstralAudio Virtual Cable 7 (Render)"
+AstralAudioVad.TopologySpeaker7.szPname="AstralAudio Virtual Cable 7 (Render)"
 
-AstralAudioVad.WaveMicArray7.szPname="AstralAudio Virtual Cable 7"
-AstralAudioVad.TopologyMicArray7.szPname="AstralAudio Virtual Cable 7"
+AstralAudioVad.WaveMicArray7.szPname="AstralAudio Virtual Cable 7 (Capture)"
+AstralAudioVad.TopologyMicArray7.szPname="AstralAudio Virtual Cable 7 (Capture)"
 
-AstralAudioVad.WaveSpeaker8.szPname="AstralAudio Virtual Cable 8"
-AstralAudioVad.TopologySpeaker8.szPname="AstralAudio Virtual Cable 8"
+AstralAudioVad.WaveSpeaker8.szPname="AstralAudio Virtual Cable 8 (Render)"
+AstralAudioVad.TopologySpeaker8.szPname="AstralAudio Virtual Cable 8 (Render)"
 
-AstralAudioVad.WaveMicArray8.szPname="AstralAudio Virtual Cable 8"
-AstralAudioVad.TopologyMicArray8.szPname="AstralAudio Virtual Cable 8"
+AstralAudioVad.WaveMicArray8.szPname="AstralAudio Virtual Cable 8 (Capture)"
+AstralAudioVad.TopologyMicArray8.szPname="AstralAudio Virtual Cable 8 (Capture)"

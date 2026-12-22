@@ -146,7 +146,6 @@ Return Value:
     m_ullPresentationPosition = 0;
     m_ulContentId = 0;
     m_ulCurrentWritePosition = 0;
-    m_ulLastOsReadPacket = ULONG_MAX;
     m_ulLastOsWritePacket = ULONG_MAX;
     m_SignalProcessingMode = SignalProcessingMode;
     m_bEoSReceived = FALSE;
@@ -725,25 +724,30 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
     }
 
     CapturePacket packet;
-    LONGLONG generation;
+    LONGLONG index, end;
     do
     {
-        generation = ReadAcquire64(&m_captureGeneration);
-        if (!(generation & 1))
+        end = ReadAcquire64(&m_captureEnd);
+        const LONGLONG oldest = ReadAcquire64(&m_captureOldest);
+        index = max(m_captureNext, oldest);
+        if (index >= end)
         {
             InterlockedExchange(&m_captureReader, 0);
             return STATUS_DEVICE_NOT_READY;
         }
 
-        const auto& slot = m_capturePackets[(generation >> 1) & 1];
-        packet = { ReadNoFence64(&slot.counter), ReadNoFence64(&slot.startQpc),
-                   ReadNoFence64(&slot.firstSignal), ReadULongNoFence(&slot.unpublished) };
-        // Acknowledge only the generation copied. Retry only if a newer packet won.
-    } while (InterlockedCompareExchange64(&m_captureGeneration, generation - 1, generation) != generation);
+        const auto& slot = m_capturePackets[index & (CaptureSlots - 1)];
+        packet = { ReadNoFence64(&slot.startQpc), ReadNoFence64(&slot.firstSignal),
+                   ReadULongNoFence(&slot.unpublished) };
+        // A descheduled reader may span multiple wraps. Finish copying before
+        // checking that neither the metadata nor its DMA bytes were reclaimed.
+        KeMemoryBarrier();
+    } while (index < ReadAcquire64(&m_captureOldest));
 
-    availablePacketNumber = LODWORD(packet.counter - 1);
-    droppedPackets = availablePacketNumber - m_ulLastOsReadPacket - 1;
-    m_ulLastOsReadPacket = availablePacketNumber;
+    availablePacketNumber = LODWORD(index);
+    droppedPackets = static_cast<ULONG>(index - m_captureNext);
+    m_captureNext = index + 1;
+    *MoreData = m_captureNext < end;
 
     auto& stats = m_captureStats;
     const LONGLONG wait = KeQueryPerformanceCounter(nullptr).QuadPart - packet.firstSignal;
@@ -762,10 +766,6 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
     *PerformanceCounterValue = packet.startQpc;
     // No flags are defined yet
     *Flags = 0;
-
-    // This sample does not internally buffer data so there is never more data
-    // than revealed by the results from this routine.
-    *MoreData = FALSE;
 
     return STATUS_SUCCESS;
 }
@@ -1037,8 +1037,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
                     InterlockedExchange(&m_positionBusy, 0);
                     return STATUS_DEVICE_BUSY;
                 }
-                InterlockedExchange64(&m_captureGeneration, 0);
-                m_ulLastOsReadPacket = ULONG_MAX;
+                // Both owners are excluded. Empty bounds invalidate every old slot.
+                m_captureOldest = m_captureEnd = m_captureNext = 0;
+                m_CaptureStartupRemaining = 0;
                 snapshot = m_captureStats;
                 m_captureStats = {};
                 InterlockedExchange(&m_captureReader, 0);
@@ -1162,36 +1163,26 @@ static void SignalPackets(PLIST_ENTRY list)
     }
 }
 
-void CMiniportWaveRTStream::PublishCapturePacket(ULONG packetBytes, LONGLONG previous)
+void CMiniportWaveRTStream::PublishCapturePackets(ULONG packetBytes, LONGLONG previous)
 {
-    // Derive the first-sample timestamp while the DMA timeline is still exclusively ours.
-    const ULONGLONG packetStart = (m_llPacketCounter - 1) * packetBytes;
-    const ULONGLONG deltaHns = m_hnsElapsedTimeCarryForward +
-        (m_ullLinearPosition - packetStart) * 10000000 / m_ulDmaMovementRate;
-    const ULONGLONG startQpc = (m_ullDmaTimeStamp - deltaHns) *
-        m_ullPerformanceCounterFrequency.QuadPart / 10000000;
-
-    const LONGLONG generation = ReadAcquire64(&m_captureGeneration);
-    const LONGLONG next = (generation | 1) + 2;
-    const auto& old = m_capturePackets[(generation >> 1) & 1];
-    auto& slot = m_capturePackets[(next >> 1) & 1];
-    const ULONG missed = static_cast<ULONG>(m_llPacketCounter - previous - 1);
+    const LONGLONG oldest = ReadNoFence64(&m_captureOldest);
+    const LONGLONG first = max(previous, oldest);
     const LONGLONG now = KeQueryPerformanceCounter(nullptr).QuadPart;
-    WriteNoFence64(&slot.counter, m_llPacketCounter);
-    WriteNoFence64(&slot.startQpc, startQpc);
-
-    // Carry forward only unacknowledged notifications. The single writer can lose
-    // this CAS only to a reader acknowledging the previous generation.
-    if (generation & 1)
+    for (LONGLONG index = first; index < m_llPacketCounter; ++index)
     {
-        WriteNoFence64(&slot.firstSignal, old.firstSignal);
-        WriteULongNoFence(&slot.unpublished, old.unpublished + missed);
-        if (InterlockedCompareExchange64(&m_captureGeneration, next, generation) == generation)
-            return;
+        const ULONGLONG packetStart = index * packetBytes;
+        const ULONGLONG deltaHns = m_hnsElapsedTimeCarryForward +
+            (m_ullLinearPosition - packetStart) * 10000000 / m_ulDmaMovementRate;
+        const ULONGLONG startQpc = (m_ullDmaTimeStamp - deltaHns) *
+            m_ullPerformanceCounterFrequency.QuadPart / 10000000;
+
+        auto& slot = m_capturePackets[index & (CaptureSlots - 1)];
+        WriteNoFence64(&slot.startQpc, startQpc);
+        WriteNoFence64(&slot.firstSignal, now);
+        WriteULongNoFence(&slot.unpublished, index == first ? static_cast<ULONG>(first - previous) : 0);
     }
-    WriteNoFence64(&slot.firstSignal, now);
-    WriteULongNoFence(&slot.unpublished, missed);
-    InterlockedExchange64(&m_captureGeneration, next);
+    // Publish the complete batch only after both samples and timestamps are visible.
+    InterlockedExchange64(&m_captureEnd, m_llPacketCounter);
 }
 
 VOID CMiniportWaveRTStream::UpdatePosition
@@ -1282,7 +1273,7 @@ VOID CMiniportWaveRTStream::UpdatePosition
         m_llPacketCounter = m_ullLinearPosition / packetBytes;
         if (m_llPacketCounter > previous)
         {
-            PublishCapturePacket(packetBytes, previous);
+            PublishCapturePackets(packetBytes, previous);
             SignalPackets(&m_NotificationList);
         }
     }
@@ -1308,22 +1299,21 @@ ByteDisplacement - # of bytes to process.
 {
     const ULONG periods = m_ulNotificationsPerBuffer ? m_ulNotificationsPerBuffer : 1;
     const ULONG periodFrames = m_ulDmaBufferSize / periods / m_pWfExt->Format.nBlockAlign;
-    // After a late timer, process only the last DMA revolution.
-    const ULONG skipped = ByteDisplacement > m_ulDmaBufferSize ? ByteDisplacement - m_ulDmaBufferSize : 0;
-    if (skipped)
+    const ULONGLONG position = m_ullLinearPosition + ByteDisplacement;
+    const ULONG packetBytes = m_ulDmaBufferSize / periods;
+    if (m_ulNotificationsPerBuffer && packetBytes)
     {
-        // At most one SHM ring can be waiting. Keep discarded audio out of live DMA pages.
-        const ULONG frameBytes = m_pWfExt->Format.nBlockAlign;
-        ULONG discard = min(skipped / frameBytes, ASTRAL_CAPACITY);
-        BYTE scratch[512];
-        while (discard)
-        {
-            const ULONG frames = min(discard, static_cast<ULONG>(sizeof(scratch)) / frameBytes);
-            read_capture_frames(m_CableIndex, scratch, frames, m_pcmBits,
-                                periodFrames, m_CaptureStartupRemaining);
-            discard -= frames;
-        }
+        // Even a partial DMA overwrite invalidates the entire oldest packet.
+        // Retire it before touching samples, including updates with no completion.
+        const ULONG intact = periods - (position % packetBytes != 0 ? 1UL : 0UL);
+        const LONGLONG oldest = static_cast<LONGLONG>(position / packetBytes) - min(intact, CaptureSlots);
+        if (oldest > ReadNoFence64(&m_captureOldest))
+            InterlockedExchange64(&m_captureOldest, oldest);
     }
+
+    // Keep the wall clock position, but consume FIFO audio only for bytes the
+    // OS can still see. SHM already bounds backlog to ASTRAL_CAPACITY frames.
+    const ULONG skipped = ByteDisplacement > m_ulDmaBufferSize ? ByteDisplacement - m_ulDmaBufferSize : 0;
     ByteDisplacement -= skipped;
     ULONG bufferOffset = static_cast<ULONG>((m_ullLinearPosition + skipped) % m_ulDmaBufferSize);
     while (ByteDisplacement > 0)

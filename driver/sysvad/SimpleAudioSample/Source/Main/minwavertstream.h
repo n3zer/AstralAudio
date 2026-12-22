@@ -91,7 +91,6 @@ protected:
     ULONGLONG                   m_ullWritePosition;
     ULONGLONG                   m_ullLinearPosition;
     ULONGLONG                   m_ullPresentationPosition;
-    ULONG                       m_ulLastOsReadPacket;
     ULONG                       m_ulLastOsWritePacket;
     LONGLONG                    m_llPacketCounter;
     ULONGLONG                   m_ullDmaTimeStamp;
@@ -116,16 +115,20 @@ protected:
     // Serializes DMA updates and event list lifetime, including notification traversal.
     volatile LONG               m_positionBusy;
 
-    // Only metadata is double-buffered. Bit 0 means unread, bit 1 selects the slot.
-    // The remaining generation bits detect reuse if a reader was descheduled.
+    // Zero-based packet numbers stay monotonic until STOP. Only the reader
+    // advances next. The DMA writer owns the valid interval [oldest, end).
+    static constexpr ULONG CaptureSlots = 16;
+    static_assert((CaptureSlots & (CaptureSlots - 1)) == 0, "Packet mask requires a power of two");
     struct CapturePacket
     {
-        LONGLONG counter, startQpc, firstSignal;
+        LONGLONG startQpc, firstSignal;
         ULONG unpublished;
-    } m_capturePackets[2] = {};
-    volatile LONGLONG m_captureGeneration = 0;
+    } m_capturePackets[CaptureSlots] = {};
+    volatile LONGLONG m_captureOldest = 0;
+    volatile LONGLONG m_captureEnd = 0;
+    LONGLONG m_captureNext = 0;
     volatile LONG m_captureReader = 0;
-    void PublishCapturePacket(ULONG packetBytes, LONGLONG previous);
+    void PublishCapturePackets(ULONG packetBytes, LONGLONG previous);
 
     // The timer owns scheduling statistics. Only the reader updates gap history.
     REGHANDLE m_captureProvider = 0;
