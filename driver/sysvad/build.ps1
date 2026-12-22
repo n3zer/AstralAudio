@@ -59,8 +59,17 @@ $inf = Get-Item -LiteralPath "$root\x64\Release\package\AstralAudioVad.inf"
 & (Join-Path $kits "Tools\$kit\x64\InfVerif.exe") /w $inf.FullName
 if ($LASTEXITCODE -ne 0) { throw "InfVerif failed with exit code $LASTEXITCODE." }
 
-foreach ($token in 'ROOT\ASTRALAUDIO_VAD','Astral Virtual Output','Astral Virtual Mic','AddService=AstralAudioVad') {
+foreach ($token in 'ROOT\ASTRALAUDIO_VAD','AddService=AstralAudioVad') {
     if (!(Select-String -LiteralPath $inf.FullName -SimpleMatch $token -Quiet)) { throw "Missing $token in INF." }
+}
+$names = foreach ($line in Get-Content -LiteralPath $inf.FullName) {
+    if ($line -match '^\s*[^;=]+\.szPname\s*=\s*"([^"]+)"') { $Matches[1] }
+}
+foreach ($cable in 1..8) {
+    foreach ($direction in 'Render','Capture') {
+        $name = "AstralAudio Virtual Cable $cable ($direction)"
+        if ($names -cnotcontains $name) { throw "Missing $name in INF." }
+    }
 }
 $cert = Get-PfxCertificate -FilePath "$root\x64\Release\package.cer"
 foreach ($extension in 'inf','sys','cat') {
