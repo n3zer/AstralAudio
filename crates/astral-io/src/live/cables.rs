@@ -432,6 +432,7 @@ fn duplex_mix_mic_fanout_and_isolated_toggle() -> Result<(), Box<dyn std::error:
         cables,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 4],
+        virtual_asio: None,
         graph,
         captures: vec![CaptureSlot {
             rx,

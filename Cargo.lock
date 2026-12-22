@@ -138,6 +138,7 @@ name = "astral-io"
 version = "0.4.4"
 dependencies = [
  "astral-engine",
+ "astral-virtual-asio",
  "cpal",
  "rtrb",
  "serde",
@@ -161,6 +162,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "vst3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "astral-virtual-asio"
+version = "0.4.4"
+dependencies = [
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 

@@ -359,6 +359,7 @@ pub(super) fn start(
         cables: pool,
         cues: cue_player,
         cue_scratch: vec![[0.; 2]; block],
+        virtual_asio: super::VirtualAsioBridge::try_open(mixer_rate, block),
         captures,
         feeds,
         graph,

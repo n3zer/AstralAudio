@@ -186,10 +186,48 @@ fn capture(data: &[f32], channels: usize, tx: &mut Producer<Frame>, stats: &Stat
     stats.input.record(start);
 }
 
+struct VirtualAsioBridge {
+    endpoint: astral_virtual_asio::shm::HostEndpoint,
+    from: [Vec<f32>; astral_virtual_asio::shm::CHANNELS],
+    to: [Vec<f32>; astral_virtual_asio::shm::CHANNELS],
+}
+
+impl VirtualAsioBridge {
+    fn try_open(sample_rate: u32, block: usize) -> Option<Self> {
+        let endpoint =
+            astral_virtual_asio::shm::HostEndpoint::create(sample_rate, block as u32).ok()?;
+        Some(Self {
+            endpoint,
+            from: std::array::from_fn(|_| vec![0.0_f32; block]),
+            to: std::array::from_fn(|_| vec![0.0_f32; block]),
+        })
+    }
+
+    fn exchange(&mut self, graph: &MixerGraph, n: usize) -> bool {
+        let copy_bus = |bus: usize, l_dst: &mut [f32], r_dst: &mut [f32]| {
+            if let Some((l, r)) = graph.output(bus) {
+                l_dst[..n].copy_from_slice(&l[..n]);
+                r_dst[..n].copy_from_slice(&r[..n]);
+            } else {
+                l_dst[..n].fill(0.0);
+                r_dst[..n].fill(0.0);
+            }
+        };
+        let [f0, f1, f2, f3] = &mut self.from;
+        copy_bus(0, f0, f1);
+        copy_bus(1, f2, f3);
+        let from_refs: [&[f32]; 4] = [&f0[..n], &f1[..n], &f2[..n], &f3[..n]];
+        let [t0, t1, t2, t3] = &mut self.to;
+        let mut to_refs: [&mut [f32]; 4] = [&mut t0[..n], &mut t1[..n], &mut t2[..n], &mut t3[..n]];
+        self.endpoint.exchange(&from_refs, &mut to_refs, n)
+    }
+}
+
 struct Playback {
     cables: cables::PlaybackPool,
     cues: crate::cues::CuePlayer,
     cue_scratch: Vec<Frame>,
+    virtual_asio: Option<VirtualAsioBridge>,
     captures: Vec<CaptureSlot>,
     feeds: Vec<StripFeed>,
     graph: MixerGraph,
@@ -277,6 +315,12 @@ impl Playback {
                 break;
             }
             self.cables.write(&self.graph, n);
+            // Exchange clean mixer audio with AstralAudio Virtual ASIO before mixing
+            // local keybind cues so cues never leak into DAW capture.
+            let daw_active = self
+                .virtual_asio
+                .as_mut()
+                .is_some_and(|bridge| bridge.exchange(&self.graph, n));
             // Mix local keybind cues after virtual-cable capture so cues never leak
             // into virtual microphones, sends, or FX chains.
             let has_monitor_outputs = !self.outputs.is_empty() || !self.sinks.is_empty();
@@ -297,6 +341,21 @@ impl Playback {
                         } else {
                             frame[0] += *l;
                             frame[1] += *r;
+                        }
+                    }
+                }
+                if daw_active && let Some(ref bridge) = self.virtual_asio {
+                    let [tl, tr, ..] = &bridge.to;
+                    for ((frame, &l), &r) in chunk
+                        .chunks_exact_mut(self.channels)
+                        .zip(&tl[..n])
+                        .zip(&tr[..n])
+                    {
+                        if self.channels == 1 {
+                            frame[0] += (l + r) * 0.5;
+                        } else {
+                            frame[0] += l;
+                            frame[1] += r;
                         }
                     }
                 }
@@ -325,6 +384,13 @@ impl Playback {
                     }
                 }
                 if !sink.buses.is_empty() {
+                    if daw_active && let Some(ref bridge) = self.virtual_asio {
+                        let [tl, tr, ..] = &bridge.to;
+                        for ((frame, &l), &r) in mix.iter_mut().zip(&tl[..n]).zip(&tr[..n]) {
+                            frame[0] += l;
+                            frame[1] += r;
+                        }
+                    }
                     for (frame, &[cl, cr]) in mix.iter_mut().zip(&self.cue_scratch[..n]) {
                         frame[0] += cl;
                         frame[1] += cr;
@@ -1122,6 +1188,7 @@ impl LiveStream {
                 cables: pool,
                 cues: cue_player,
                 cue_scratch: vec![[0.; 2]; block],
+                virtual_asio: VirtualAsioBridge::try_open(sample_rate, block),
                 captures,
                 feeds,
                 graph,

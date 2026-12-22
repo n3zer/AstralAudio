@@ -14,6 +14,7 @@ fn mono_capture_chunked_stereo_playback_and_xruns() -> Result<(), LiveError> {
         cables: cables::pool(1).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 2],
+        virtual_asio: None,
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 48000)?,
@@ -99,6 +100,7 @@ fn mixed_rate_playback_tracks_a_fast_capture_clock() -> Result<(), LiveError> {
         cables: cables::pool(1).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 128],
+        virtual_asio: None,
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 44100)?,
@@ -145,6 +147,7 @@ fn missing_and_independent_strip_feeds_render_cleanly() -> Result<(), LiveError>
         cables: cables::pool(1).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 4],
+        virtual_asio: None,
         captures: vec![CaptureSlot {
             rx: rx_a,
             converter: StereoResampler::new(48000, 48000)?,
@@ -218,6 +221,7 @@ fn group_bus_hybrid_capture_sums_with_sends_before_mode_and_fx() -> Result<(), L
         cables: cables::pool(1).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 4],
+        virtual_asio: None,
         captures: vec![
             CaptureSlot {
                 rx: rx_in,
@@ -331,6 +335,7 @@ fn multi_output_render_feeds_primary_and_sinks_and_skips_missing() -> Result<(),
         cables: cables::pool(1).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 4],
+        virtual_asio: None,
         captures: vec![CaptureSlot {
             rx: rx_in,
             converter: StereoResampler::new(48000, 48000)?,
@@ -453,6 +458,7 @@ fn capture_and_sink_resample_96k_and_44k_through_48k_mixer() -> Result<(), LiveE
         cables: cables::pool(256).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 256],
+        virtual_asio: None,
         captures: vec![CaptureSlot {
             rx: in_rx,
             converter: StereoResampler::new(96000, 48000)?,
@@ -515,6 +521,7 @@ fn clock_thread_renders_at_48k_and_stops_cleanly() -> Result<(), LiveError> {
         cables: cables::pool(256).1,
         cues: crate::cues::CuePlayer::noop(),
         cue_scratch: vec![[0.; 2]; 256],
+        virtual_asio: None,
         captures: vec![],
         feeds: vec![],
         graph,
@@ -545,6 +552,7 @@ fn playback_mixes_cue_into_monitor_outputs_and_stops_cleanly() -> Result<(), Liv
         cables: cables::pool(4).1,
         cues: cue_player,
         cue_scratch: vec![[0.; 2]; 4],
+        virtual_asio: None,
         captures: vec![],
         feeds: vec![],
         graph,
