@@ -157,7 +157,8 @@ Each `PresetSlot`:
 | `state` | `string \| null` (base64) | **CLAP only** (omitted if `None`) | Opaque base64-encoded CLAP state blob. Must be absent/`null` for VST3. |
 | `component_state` | `string \| null` (base64) | **VST3 only** (omitted if `None`) | Opaque base64-encoded VST3 `IComponent` state blob. Must be absent/`null` for CLAP. |
 | `controller_state` | `string \| null` (base64) | **VST3 only** (omitted if `None`) | Optional base64-encoded VST3 `IEditController` state blob (separate controllers). Requires `component_state` to be present. |
-| `sidechain_source` | `u32 \| null` | Optional (omitted if `None`; defaults to `null` on load) | Extended by `astral-app` (`console.rs`, not `astral-plugin-host::PresetSlot`): stable channel `id` feeding this insert's auxiliary (`kAux`) sidechain key post-fader. Backward-compatible with older presets that omit it; dropped on load if the referenced channel ID does not exist. |
+| `sidechain_source` | `u32 \| null` | Optional (omitted if `None`; defaults to `null` on load) | Extended by `astral-app` (`console.rs`, not `astral-plugin-host::PresetSlot`): stable channel `id` feeding this insert's auxiliary sidechain input (VST3 `kAux` or CLAP `aux`) post-fader. Backward-compatible with older presets that omit it; dropped on load if the referenced channel ID does not exist. |
+| `slot_id` | `u32 \| null` | Optional (omitted if `None`; assigned automatically on load/insert) | Extended by `astral-app` (`console.rs`, `InsertSettings`, not `astral-plugin-host::PresetSlot`): persistent unique `u32` identifier for this insert slot so `bindings.json` v3 insert targets remain attached across slot reorder, insertion, and deletion. |
 
 ### How Transient App-Routing State Is Excluded
 
@@ -268,14 +269,14 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `schema_version` | `u32` | `2` (new/empty); `1` on deserialize if absent with non-empty `bindings` | Version `2` stores stable `ChannelPreset::id` (`u32`) values for channel-scoped targets. Legacy v1 files are upgraded automatically on load via `BindingsStore::migrate_to_channel_ids(&session.channels)` and re-saved as v2 (out-of-range legacy indices are dropped). |
+| `schema_version` | `u32` | `3` (new/empty); older files without it deserialize as v1 | Version `3` stores stable `u32` IDs for channel, send, and insert targets (`channel_id`, `dest_channel_id`, and `slot_id`). Legacy v1 and v2 files are upgraded automatically on load via `BindingsStore::migrate_to_stable_ids(&session.channels, &audio.slot_ids)` and re-saved as v3, preserving `cue` fields verbatim, logging warnings on `stderr` for dangling/out-of-range legacy indices, and deduplicating colliding targets. |
 | `midi_input` | `string \| null` | `null` | `null` opens all available WinMM MIDI input devices; `""` disables MIDI input; any other string opens only the exact matching device name. |
 | `bindings` | `Binding[]` | `[]` | List of `{ target, trigger, cue? }` mappings. Only one trigger per target is kept when saved via the UI. |
 
 ### `target` (`BindingTarget`, externally tagged serde enum)
 
 > [!NOTE]
-> Channel-scoped targets store stable `channel_id` (`u32`) values rather than visual array indices, so reordering or deleting other strips does not shift bindings. Deleted/missing channels resolve safely to `None` (no-op) and display as `Missing ch #<id>` in the UI. Send and insert sub-indices within a channel remain 0-based `usize` positions.
+> All channel, send, and insert targets store stable `u32` IDs rather than visual array indices, so reordering, inserting, or deleting channels, sends, or FX slots does not shift bindings. Deleted/missing channels or slots resolve safely to `None` (no-op) and display as `Missing ch #<id>` / `Missing FX #<slot_id>` in the UI.
 
 - `"ToggleMonitor"`
 - `"ToggleSafetyLimiter"`
@@ -285,10 +286,10 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 - `{ "ChannelFxBypass": <channel_id> }`
 - `{ "ChannelFader": <channel_id> }` (MIDI CC only: quadratic taper `(v / 127)^2 * 2.0`)
 - `{ "ChannelPan": <channel_id> }` (MIDI CC only: `-1.0..=1.0`, center detent `0.0` at `64`)
-- `{ "SendMute": [<channel_id>, <send_index>] }`
-- `{ "SendLevel": [<channel_id>, <send_index>] }` (MIDI CC only)
-- `{ "InsertBypass": [<channel_id>, <slot_index>] }`
-- `{ "InsertWet": [<channel_id>, <slot_index>] }` (MIDI CC only: linear `v / 127`)
+- `{ "SendMute": [<channel_id>, <dest_channel_id>] }`
+- `{ "SendLevel": [<channel_id>, <dest_channel_id>] }` (MIDI CC only)
+- `{ "InsertBypass": [<channel_id>, <slot_id>] }`
+- `{ "InsertWet": [<channel_id>, <slot_id>] }` (MIDI CC only: linear `v / 127`)
 
 ### `trigger` (`BindingTrigger`)
 
@@ -310,7 +311,7 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "midi_input": null,
   "bindings": [
     {

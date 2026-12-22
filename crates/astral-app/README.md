@@ -84,12 +84,12 @@ worker (one editor per worker, no `SetParent` embedding). Loading a full session
 restarts the live engine stream with the new graph (preserving `monitor_enabled`).
 Adding a bus while the engine is running restarts the stream with the new graph.
 
-VST3 inserts (both in-process and sandboxed via `astral-vst-host.exe`) with an
-active stereo or mono `kAux` bus display a compact `SC` sidechain source selector
-(post-fader key; cycles rejected; omitted from JSON when `None`; preserved across
-sandboxed worker crash/reload; cleaned up on source/slot deletion). Sandboxed
-VST3 inserts show a `Crashed` badge and `Reload` button if the worker exits or
-hangs.
+VST3 inserts (both in-process and sandboxed via `astral-vst-host.exe`) and CLAP
+inserts that advertise an active stereo or mono auxiliary input bus/port
+display a compact `SC` sidechain source selector (post-fader key; cycles
+rejected; omitted from JSON when `None`; preserved across sandboxed worker
+crash/reload; cleaned up on source/slot deletion). Sandboxed VST3 inserts show a
+`Crashed` badge and `Reload` button if the worker exits or hangs.
 
 The v1 session stores strips in display order. Routing uses stable numeric IDs.
 Each strip stores a zero-based `virtual_cable_id` separately from its local
@@ -111,7 +111,8 @@ setting `CPAL_ASIO_DIR` to an external Steinberg ASIO SDK — see
 [docs/build-and-install.md](../../docs/build-and-install.md)) to enable the
 **Settings → Audio** `WASAPI / ASIO` toggle, driver selector, refresh button
 (`list_asio_drivers`, reading `HKLM\SOFTWARE\ASIO` directly without loading
-COM DLLs), and external download link button (`open_asio_download_page`).
-Keybind audio cues use the `set_binding_cue` and `preview_cue` commands (built-in
-`mute_on` / `mute_off` / `toggle` or custom `.wav`, mixed only into local
-monitor outputs).
+COM DLLs and filtering out `AstralAudio Virtual ASIO`), and external download
+link button (`open_asio_download_page`). Keybind audio cues use the
+`set_binding_cue` and `preview_cue` commands (built-in `mute_on` / `mute_off` /
+`toggle` or custom `.wav`, mixed only into local monitor outputs and never into
+virtual cables or Virtual ASIO capture).

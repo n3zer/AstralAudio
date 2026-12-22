@@ -48,9 +48,9 @@ Because `Virtual Mic` writes post-fader audio from the real `Output` bus, toggli
 
 Changing between **Follow Monitor** and **Independent** updates only that output's shadow bus mute flag in place—no stream restart or plugin interruption.
 
-### Route a Sidechain Key to a VST3 Effect (`SC`)
+### Route a Sidechain Key to a VST3 or CLAP Effect (`SC`)
 
-1. Insert a VST3 effect (in-process or sandboxed via `astral-vst-host.exe`) that exposes a stereo or mono `kAux` input bus (e.g., a dynamic EQ or compressor).
+1. Insert a VST3 effect (in-process or sandboxed via `astral-vst-host.exe`) or a CLAP effect that advertises a stereo or mono auxiliary input bus/port (`kAux` / `aux`; e.g., a dynamic EQ or compressor).
 2. On the insert row, use the compact **SC** dropdown to choose another channel as the post-fader key source (or **None** to disconnect and fall back to silent key input).
 3. Cycles are rejected automatically—self-loops, mutual sidechain loops, and cycles combining ordinary sends with sidechains return an error and roll back.
 4. Deleting the source channel or removing the insert slot cleans up the sidechain binding automatically; moving a slot shifts/carries its binding and rolls back if it would introduce a cycle. Sandboxed worker crash/reload preserves the `sidechain_source` binding.
@@ -93,8 +93,9 @@ Transient per-app endpoint overrides are reset on clean exit (`Quit` in the tray
 - **When to use `ASIO`** (requires `--features astral-app/asio` build): Best for external audio interfaces where you want single-clock duplex I/O directly through the interface driver. `DefaultDeviceWatcher` auto-rebind is paused while `ASIO` is active, and non-48 kHz driver rates are resampled automatically for 48 kHz virtual cables.
 - **Controls**:
   - **Backend (`WASAPI / ASIO`)**: Disabled with a tooltip when built without ASIO support or when no ASIO drivers are installed.
-  - **ASIO driver selector & Refresh button**: Re-runs `list_asio_drivers` (reads `HKLM\SOFTWARE\ASIO` directly without loading third-party COM DLLs or disturbing an active driver) live without restarting `astral-app`, keeping your saved driver selected if it appears. Switching back to `WASAPI` preserves `asio_device` in `app_state.json`.
+  - **ASIO driver selector & Refresh button**: Re-runs `list_asio_drivers` (reads `HKLM\SOFTWARE\ASIO` directly without loading third-party COM DLLs or disturbing an active driver, and filters out `AstralAudio Virtual ASIO` to prevent self-loopback) live without restarting `astral-app`, keeping your saved driver selected if it appears. Switching back to `WASAPI` preserves `asio_device` in `app_state.json`.
   - **Get ASIO driver**: Opens `https://github.com/dechamps/FlexASIO/releases` in your default browser; owners of external audio interfaces should prefer their manufacturer's native ASIO driver.
+  - **Virtual ASIO in DAWs**: Register `target\release\astral_virtual_asio.dll` with elevated `regsvr32.exe` (unregister with `regsvr32.exe /u`; see [Build and Install](build-and-install.md)). In your DAW, select **AstralAudio Virtual ASIO** and prefer buffer size **`256`** or **`512`** (matching AstralAudio's `256`-frame host block size) for the steadiest callback cadence.
 - **Automatic fallback**: If switching to `ASIO` (or launching with saved `ASIO`) fails because the feature is disabled, the driver is missing, or the interface is busy, `astral-app` reverts to `WASAPI`, persists `app_state.json`, and reports the error clearly in the UI.
 
 ### Sound Cues & Numpad Hotkeys

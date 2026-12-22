@@ -74,6 +74,30 @@ Notes:
 
 ---
 
+### Virtual ASIO COM DLL (`astral_virtual_asio.dll`)
+
+Build the user-space COM DLL alongside the release binaries (no Steinberg ASIO SDK headers required):
+
+```powershell
+cargo build --release -p astral-app -p astral-vst-host -p astral-virtual-asio
+```
+
+To register or unregister `AstralAudio Virtual ASIO` (`CLSID {B7A4E921-5C3D-4F18-9E2A-61D4B8F02C37}` under `HKCR\CLSID\...` and `HKLM\SOFTWARE\ASIO\AstralAudio Virtual ASIO`), run in **elevated PowerShell** or Command Prompt:
+
+```powershell
+# Register
+regsvr32.exe D:\Projects\AstralAudio\target\release\astral_virtual_asio.dll
+
+# Unregister
+regsvr32.exe /u D:\Projects\AstralAudio\target\release\astral_virtual_asio.dll
+```
+
+In DAWs (Ableton Live, FL Studio, Reaper), buffer size **`256`** or **`512`** (matching AstralAudio's `256`-frame host block size) provides the steadiest callback cadence. (`128` bursts two callbacks per 256-frame host tick.)
+
+Note: `AstralAudio Virtual ASIO` is automatically filtered out of AstralAudio's own physical ASIO dropdown in **Settings → Audio** to prevent accidental self-loopback.
+
+---
+
 ## Running Checks and Tests
 
 ### Standard Verification Loop
@@ -84,8 +108,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Current verified suite counts (Windows 11 x64):
-- Rust workspace: **157 passed, 8 ignored** (`astral-app`: 52 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 36 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+Current verified suite counts (Windows 11 x64, `0.4.8`):
+- Rust workspace: **163 passed, 0 failed, 11 ignored** (`astral-app`: 54 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 36 passed / 1 ignored; `astral-plugin-host`: 22 passed / 3 ignored; `astral-virtual-asio`: 3 lib / 3 ignored `tests/smoke.rs`; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests
@@ -110,6 +134,9 @@ These tests are marked `#[ignore]` because they require hardware/driver setup, m
 | `sandbox_pro_q_insert` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker sandbox_pro_q_insert -- --ignored --nocapture` |
 | `crash_and_reload` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker crash_and_reload -- --ignored --nocapture` |
 | `pro_q_state` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker pro_q_state -- --ignored --nocapture` |
+| `registered_com_activation_and_contract` | `astral-virtual-asio` | Registered `astral_virtual_asio.dll` via `regsvr32`, `astral-app` closed | `cargo test -p astral-virtual-asio --test smoke registered_com_activation_and_contract -- --ignored --nocapture` |
+| `registered_com_offline_host_safety` | `astral-virtual-asio` | Registered `astral_virtual_asio.dll` via `regsvr32`, `astral-app` closed | `cargo test -p astral-virtual-asio --test smoke registered_com_offline_host_safety -- --ignored --nocapture` |
+| `registered_com_live_shm_round_trip_and_host_drop` | `astral-virtual-asio` | Registered `astral_virtual_asio.dll` via `regsvr32`, `astral-app` closed | `cargo test -p astral-virtual-asio --test smoke registered_com_live_shm_round_trip_and_host_drop -- --ignored --nocapture` |
 
 ### Driver & Headless Verification Utilities
 

@@ -63,12 +63,17 @@ optional out-of-process VST3 isolation, see [../astral-vst-host/README.md](../as
 ## CLAP
 
 Uses `clack-host` and `clack-extensions` `0.2.0` and `clap-sys` `0.5.0` for the
-stereo buffer descriptors. Each instance has a dedicated control thread for
+audio buffer descriptors. Each instance has a dedicated control thread for
 initialization, activation, callbacks, native Win32 GUI (`clap/editor.rs`), and
-teardown. Effects must expose one stereo input and one stereo output (no
-sidechain support yet). Paired ports share sample memory; otherwise the host
-copies inputs into prepared scratch space. Latency is queried at activation and
-reset uses the core CLAP callback.
+teardown. `classify_ports()` requires a stereo main input (port `0`) and a
+single stereo output, and accepts the first mono or stereo non-main auxiliary
+input port (`>= 1`) for playback sidechain (falling back to zeroed silent input
+with `constant_mask` when disconnected, and mono `(l + r) * 0.5` downmix).
+Preallocated `AuxBuffers` and `extra_planes` are filled via stack-allocated
+pointer tables inside `build_audio_buffers()` with zero allocations on the audio
+path. Paired main ports share sample memory; otherwise the host copies main
+inputs into prepared scratch space. Latency is queried at activation and reset
+uses the core CLAP callback.
 
 ## Effect Filtering & Settings
 
