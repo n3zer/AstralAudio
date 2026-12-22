@@ -241,7 +241,10 @@ fn set_shadow_mute(
     }
 }
 
+mod recovery;
 pub struct Audio {
+    recovery: recovery::Recovery,
+    pub sandbox_vst3: bool,
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
     pub missing: HashMap<(u32, usize), String>,
@@ -259,6 +262,8 @@ pub struct Audio {
 impl Default for Audio {
     fn default() -> Self {
         Self {
+            recovery: Default::default(),
+            sandbox_vst3: false,
             devices: HashMap::new(),
             live: None,
             missing: HashMap::new(),
@@ -380,6 +385,7 @@ impl Audio {
     }
 
     pub fn stop(&mut self) -> Result {
+        self.recovery.cancel(self.editing.as_ref().map(|e| e.0));
         self.monitor_outputs = 0;
         self.monitor_output_ids.clear();
         self.missing_inputs.clear();
@@ -513,11 +519,56 @@ impl Audio {
         self.missing_outputs
             .extend(map_monitor_output_ids(&ids, failed));
     }
+    pub fn sandbox(&self, key: (u32, usize)) -> Option<&astral_vst_host::insert::Handle> {
+        let (_, Editor::Sandbox(handle)) = self.slots.get(&key)? else {
+            return None;
+        };
+        Some(handle)
+    }
+    pub fn take_editor_error(&self) -> Option<String> {
+        self.slots.values().find_map(|(_, editor)| match editor {
+            Editor::Sandbox(handle) => handle.take_editor_error(),
+            _ => None,
+        })
+    }
+    pub fn sync_sandboxes(&mut self, session: &mut SessionPreset) -> (bool, bool) {
+        let mut changed = self.finish_reloads(session);
+        let mut dirty = false;
+        if self.live.is_some() {
+            for channel in &mut session.channels {
+                for (j, slot) in channel.chain.slots.iter_mut().enumerate() {
+                    let Some(handle) = self.sandbox((channel.id, j)) else {
+                        continue;
+                    };
+                    if !handle.take_changed() {
+                        continue;
+                    }
+                    changed = true;
+                    if let Some(data) = handle.cached_state()
+                        && (slot.component_state.as_ref() != Some(&data.component_state)
+                            || slot.controller_state != data.controller_state)
+                    {
+                        slot.component_state = Some(data.component_state.clone());
+                        slot.controller_state.clone_from(&data.controller_state);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        (changed, dirty)
+    }
     pub fn begin_edit(
         &mut self,
         key: (u32, usize),
         slot: &mut PresetSlot,
     ) -> Result<(Editor, u32, usize)> {
+        if matches!(self.slots.get(&key), Some((_, Editor::Sandbox(_)))) && self.live.is_some()
+            || self.live.is_none()
+                && self.sandbox_vst3
+                && slot.format == astral_plugin_host::PluginFormat::Vst3
+        {
+            return Err("Start the engine to open a sandbox editor".into());
+        }
         let (controls, editor, rate) = if let Some(live) = &self.live {
             let (controls, editor) = self.slots.get(&key).ok_or("Missing live slot")?.clone();
             controls.set_keep_active(true);
@@ -548,6 +599,7 @@ impl Audio {
         };
         for &i in affected {
             let c = &session.channels[i];
+            self.recovery.forget(c.id);
             self.slots.retain(|(id, _), _| *id != c.id);
             let ctrl = self.control(session, c).ok_or("Offline")?;
             ctrl.fader.set_gain(c.gain);
@@ -568,6 +620,22 @@ impl Audio {
         }
         Ok(())
     }
+    fn load_insert(
+        &self,
+        slot: &mut PresetSlot,
+        rate: u32,
+        n: usize,
+    ) -> Result<crate::chain::Loaded> {
+        #[cfg(windows)]
+        if self.sandbox_vst3 && slot.format == astral_plugin_host::PluginFormat::Vst3 {
+            let binary = std::env::current_exe()?.with_file_name("astral-vst-host.exe");
+            let plugin = astral_vst_host::insert::Insert::load(&binary, slot, rate, n)
+                .map_err(|err| format!("Sandbox VST3 load failed: {err}"))?;
+            let handle = plugin.handle();
+            return Ok((Box::new(plugin), Editor::Sandbox(handle)));
+        }
+        instantiate(slot, false, false)
+    }
     fn chain(
         &mut self,
         c: &mut ChannelPreset,
@@ -575,6 +643,11 @@ impl Audio {
         n: usize,
     ) -> std::result::Result<FxChain, astral_engine::ChainError> {
         let id = c.id;
+        let shared = self.sandbox_vst3
+            && c.chain
+                .slots
+                .iter()
+                .any(|s| s.format == astral_plugin_host::PluginFormat::Vst3);
         let mut fx = vec![];
         for (j, slot) in c.chain.slots.iter_mut().enumerate() {
             let key = (id, j);
@@ -591,9 +664,13 @@ impl Audio {
                 fx.push(effect);
                 continue;
             }
-            match instantiate(slot, false, false) {
+            match self.load_insert(slot, rate, n) {
                 Ok((plugin, editor)) => {
-                    let effect = FxSlot::from_boxed(plugin);
+                    let effect = if shared {
+                        self.recovery.prepare(key, plugin, rate, n)
+                    } else {
+                        FxSlot::from_boxed(plugin)
+                    };
                     self.slots
                         .insert(key, (Arc::clone(&effect.controls), editor));
                     self.sync_slot(key, slot);
@@ -685,6 +762,7 @@ impl Audio {
         let next = SessionPreset::load(path)?;
         let extra: DeviceSettings = serde_json::from_slice(&std::fs::read(path)?)?;
         let mut audio = Audio {
+            sandbox_vst3: self.sandbox_vst3,
             safety_limiter: self.safety_limiter,
             monitor_enabled: self.monitor_enabled,
             ..Default::default()

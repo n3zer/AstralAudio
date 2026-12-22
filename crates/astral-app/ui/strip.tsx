@@ -735,6 +735,11 @@ function Insert({
       ...bindingMenuItems({ InsertWet: [i, j] }),
     ],
   );
+  const crashed = s.sandbox?.status === "crashed";
+  const reloading = s.sandbox?.status === "reloading";
+  const reason = s.sandbox?.status === "crashed" ? s.sandbox.reason : undefined;
+  const editorAction = s.sandbox && s.editing ? "Close" : "Open";
+  const reload = () => void act({ ReloadInsert: [i, j] });
   const insertMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -787,8 +792,8 @@ function Insert({
       : [
           {
             kind: "item",
-            label: "Open Editor",
-            action: () => void edit(i, j),
+            label: crashed ? "Reload" : reloading ? "Reloading…" : editorAction + " Editor",
+            action: crashed ? reload : () => { if (!reloading) void edit(i, j); },
           },
           {
             kind: "item",
@@ -817,6 +822,7 @@ function Insert({
     <section
       {...useTarget(i, j)}
       className="slot"
+      data-sandbox={s.sandbox?.status}
       data-bypassed={s.bypass}
       onContextMenu={insertMenu}
     >
@@ -825,13 +831,14 @@ function Insert({
           <GripVertical />
         </Handle>
         {s.missing ? (
-          <strong className="warn truncate" title={s.name}>
-            Missing: {s.name}
+          <strong className="warn truncate" title={s.sandbox_error ?? s.name}>
+            {s.sandbox_error ? "Load failed" : "Missing"}: {s.name}
           </strong>
         ) : (
           <button
             className="plugin-name truncate"
-            title={"Open " + s.name + " editor"}
+            disabled={crashed || reloading}
+            title={reason ?? (editorAction + " " + s.name + " editor")}
             onClick={() => edit(i, j)}
           >
             {s.editing ? "Editing · " : ""}
@@ -849,7 +856,12 @@ function Insert({
           </button>
         )}
       </div>
-      {s.missing ? (
+      {crashed || reloading ? (
+        <div className="sandbox-status" role="status" title={reason}>
+          <strong>{crashed ? "Crashed" : "Reloading…"}</strong>
+          {crashed && <button onClick={reload} aria-label={"Reload " + s.name}>Reload</button>}
+        </div>
+      ) : s.missing ? (
         <div className="row">
           <button onClick={() => file("plugin", i, j)}>Locate</button>
           <button onClick={() => act({ Remove: [i, j] })}>Remove</button>

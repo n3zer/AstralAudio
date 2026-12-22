@@ -571,6 +571,20 @@ function Settings({
           <small>Keeps routing and virtual cables active automatically</small>
         </span>
       </label>
+      <label
+        className="setting-toggle mt-2"
+        title="Each newly loaded VST3 runs in a separate astral-vst-host.exe process. Audio passes through dry on timeout or crash. Cross-process polling may use slightly more CPU."
+      >
+        <input
+          type="checkbox"
+          checked={data.sandbox_vst3}
+          onChange={(e) => void act({ SandboxVst3: e.target.checked })}
+        />
+        <span>
+          Sandbox VST3 (experimental)
+          <small>New VST3 loads only. Editors open in separate windows.</small>
+        </span>
+      </label>
       <h3>Audio</h3>
       <div className="setting-toggle justify-between mb-2">
         <span>

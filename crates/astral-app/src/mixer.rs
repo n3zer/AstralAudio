@@ -27,6 +27,8 @@ fn default_true() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct AppState {
+    #[serde(default)]
+    sandbox_vst3: bool,
     #[serde(default = "default_true")]
     monitor_enabled: bool,
     #[serde(default = "default_true")]
@@ -36,6 +38,7 @@ struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
+            sandbox_vst3: false,
             monitor_enabled: true,
             start_engine_on_launch: true,
         }
@@ -92,11 +95,13 @@ enum Drag {
 enum Action {
     Drop(Drag, usize, usize),
     Remove(usize, usize),
+    ReloadInsert(usize, usize),
     Tap(usize, usize),
     Disconnect(usize, usize),
     File(PathBuf, Option<usize>),
     Monitor,
     Engine(bool),
+    SandboxVst3(bool),
     StartEngineOnLaunch(bool),
     AddInput,
     AddBus,
@@ -429,11 +434,14 @@ impl Console {
                     .iter()
                     .enumerate()
                     .map(|(j, s)| {
+                        let sandbox=self.audio.live.as_ref().and_then(|_|self.audio.sandbox((c.id,j)));
                         json!({
                             "name": s.name, "format": s.format,
                             "wet": s.wet_dry, "bypass": s.bypass,
                             "missing": self.audio.missing.contains_key(&(c.id, j)),
-                            "editing": self.editing == Some((c.id, j))
+                            "sandbox_error": self.audio.missing.get(&(c.id, j)).filter(|e| e.starts_with("Sandbox VST3 load failed:")),
+                            "sandbox": sandbox.map(|h|h.health()),
+                            "editing": self.editing == Some((c.id, j)) || sandbox.is_some_and(|h|h.editing())
                         })
                     })
                     .collect();
@@ -473,6 +481,7 @@ impl Console {
             "engine_running": self.audio.live.is_some(),
             "engine_error": self.audio.live.is_none().then_some(self.engine_error.as_deref()).flatten(),
             "monitor_enabled": self.app_state.monitor_enabled,
+            "sandbox_vst3": self.app_state.sandbox_vst3,
             "start_engine_on_launch": self.app_state.start_engine_on_launch,
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
@@ -535,7 +544,10 @@ impl Console {
                     }
                 }
             }
-            Action::Remove(i, j) | Action::Locate(i, j, _) | Action::Mix(i, j, ..) => {
+            Action::ReloadInsert(i, j)
+            | Action::Remove(i, j)
+            | Action::Locate(i, j, _)
+            | Action::Mix(i, j, ..) => {
                 slot_at(*i, *j)?;
             }
             Action::Tap(i, j) | Action::Disconnect(i, j) | Action::Fader(i, Some(j), ..) => {
@@ -569,6 +581,8 @@ impl Console {
             action,
             Action::Monitor
                 | Action::Engine(_)
+                | Action::ReloadInsert(..)
+                | Action::SandboxVst3(_)
                 | Action::StartEngineOnLaunch(_)
                 | Action::AppSource(..)
                 | Action::Scan(_)
@@ -838,6 +852,12 @@ impl Console {
                 self.audio.set_monitor_enabled(next);
                 self.persist_app_state();
             }
+            Action::SandboxVst3(enabled) => {
+                // Only new instances use this preference. Keep live inserts running.
+                self.app_state.sandbox_vst3 = enabled;
+                self.audio.sandbox_vst3 = enabled;
+                self.persist_app_state();
+            }
             Action::StartEngineOnLaunch(enabled) => {
                 self.app_state.start_engine_on_launch = enabled;
                 self.persist_app_state();
@@ -980,6 +1000,7 @@ impl Console {
                     return Err(e);
                 }
             }
+            Action::ReloadInsert(i, j) => self.audio.reload_insert(&s.channels[i], j)?,
             Action::Remove(i, j) => {
                 s.channels[i].chain.slots.remove(j);
                 self.audio.refresh(s, &self.index, &[i])?;
@@ -1568,10 +1589,17 @@ fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
     }
     let channel = c.session.channels.get(i).ok_or("Unknown channel")?;
     let id = channel.id;
-    let mut slot = channel.chain.slots.get(j).ok_or("Unknown slot")?.clone();
+    let slot = channel.chain.slots.get(j).ok_or("Unknown slot")?;
     if c.audio.missing.contains_key(&(id, j)) {
         return Err("Locate the plugin first".into());
     }
+    if c.audio.live.is_some()
+        && let Some(handle) = c.audio.sandbox((id, j)).cloned()
+    {
+        drop(c);
+        return handle.toggle_editor().map_err(|e| e.to_string());
+    }
+    let mut slot = slot.clone();
     let (editor, rate, max) = c
         .audio
         .begin_edit((id, j), &mut slot)
@@ -1657,6 +1685,14 @@ fn service(app: AppHandle) {
     let mut last_latency: Option<LatencyInfo> = None;
     loop {
         let mut c = locked(&app);
+        let console = &mut *c;
+        let (changed, dirty) = console.audio.sync_sandboxes(&mut console.session);
+        if dirty {
+            console.mark_dirty();
+        }
+        if changed && let Some(w) = app.get_webview_window("mixer") {
+            let _ = w.emit("changed", console.audio.take_editor_error());
+        }
         let save = c.take_autosave(false);
         let failed = c
             .audio
@@ -1762,6 +1798,7 @@ pub fn run(start_minimized: bool) -> Result {
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
+    audio.sandbox_vst3 = app_state.sandbox_vst3;
     audio.safety_limiter = settings.safety_limiter;
     audio.set_monitor_enabled(app_state.monitor_enabled);
     // Start routing and virtual cables automatically regardless of Monitor state.
@@ -1946,6 +1983,7 @@ pub fn run(start_minimized: bool) -> Result {
                 api.prevent_exit();
             }
             RunEvent::Exit => {
+                let _ = locked(app).audio.stop();
                 release_all_apps(app);
                 flush_session(app);
                 app.state::<ManagedHotkeys>()
@@ -3011,6 +3049,32 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_vst3_is_opt_in_and_persists_independently() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-sandbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("app_state.json");
+        assert!(!AppState::default().sandbox_vst3);
+        std::fs::write(
+            &path,
+            r#"{"monitor_enabled":false,"start_engine_on_launch":false}"#,
+        )?;
+        let mut c = offline();
+        c.app_state_path = Some(path.clone());
+        c.app_state = AppState::load(&path);
+        assert_eq!(c.snapshot()["sandbox_vst3"], false);
+        c.apply(serde_json::from_str(r#"{"SandboxVst3":true}"#)?)?;
+        assert!(c.audio.sandbox_vst3 && c.dirty_since.is_none());
+        assert_eq!(c.snapshot()["sandbox_vst3"], true);
+        let saved = AppState::load(&path);
+        assert!(saved.sandbox_vst3 && !saved.monitor_enabled && !saved.start_engine_on_launch);
+        c.apply(Action::SandboxVst3(false))?;
+        assert!(!AppState::load(&path).sandbox_vst3);
+        std::fs::remove_file(path)?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn app_state_persists_defaults_and_monitor_toggle() -> Result {
         let dir = std::env::temp_dir().join(format!("astral-app-state-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3035,6 +3099,7 @@ mod tests {
         assert_eq!(
             AppState::load(&path),
             AppState {
+                sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: true,
             }
@@ -3046,6 +3111,7 @@ mod tests {
         assert_eq!(
             AppState::load(&path),
             AppState {
+                sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: false,
             }
@@ -3058,6 +3124,7 @@ mod tests {
         assert_eq!(
             AppState::load(&path),
             AppState {
+                sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: true,
             }

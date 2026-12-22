@@ -106,6 +106,8 @@ export interface Channel extends Level {
     wet: number;
     bypass: boolean;
     missing: boolean;
+    sandbox_error: string | null;
+    sandbox: { status: "ok" | "reloading" } | { status: "crashed"; reason: string } | null;
     editing: boolean;
   }[];
   sends: (Level & { destination: number; tap: "Pre" | "Post" })[];
@@ -127,6 +129,7 @@ export interface Snapshot {
   engine_running: boolean;
   engine_error: string | null;
   monitor_enabled: boolean;
+  sandbox_vst3: boolean;
   start_engine_on_launch: boolean;
   latency: LatencyInfo | null;
   start_with_windows: boolean;
@@ -143,6 +146,7 @@ export type Drag =
 type Action =
   | "Monitor"
   | { Engine: boolean }
+  | { SandboxVst3: boolean }
   | { StartEngineOnLaunch: boolean }
   | "AddInput"
   | "AddBus"
@@ -152,6 +156,7 @@ type Action =
   | { Tap: [number, number] }
   | { Disconnect: [number, number] }
   | { Remove: [number, number] }
+  | { ReloadInsert: [number, number] }
   | { Rename: [number, string] }
   | { Pin: [number, boolean] }
   | { Device: [number, Device] }

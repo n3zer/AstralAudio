@@ -83,12 +83,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
 }
 #[derive(Clone)]
 pub enum Editor {
+    Sandbox(astral_vst_host::insert::Handle),
     Vst3(Vst3Editor),
     Clap(ClapEditor),
 }
 impl Editor {
     pub fn run(self, slot: &mut PresetSlot, rate: u32, max: usize) -> crate::console::Result {
         match self {
+            Self::Sandbox(_) => {
+                return Err("Use the running worker to open a sandbox editor".into());
+            }
             Self::Vst3(editor) => {
                 let initial = slot
                     .component_state
@@ -113,7 +117,7 @@ impl Editor {
         Ok(())
     }
 }
-type Loaded = (Box<dyn astral_engine::AudioPlugin>, Editor);
+pub type Loaded = (Box<dyn astral_engine::AudioPlugin>, Editor);
 pub fn instantiate(
     slot: &mut PresetSlot,
     show: bool,

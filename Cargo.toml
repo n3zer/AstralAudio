@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/astral-engine", "crates/astral-io", "crates/astral-plugin-host", "crates/astral-app"]
+members = ["crates/astral-engine", "crates/astral-io", "crates/astral-plugin-host", "crates/astral-app", "crates/astral-vst-host"]
 resolver = "3"
 
 [workspace.metadata]

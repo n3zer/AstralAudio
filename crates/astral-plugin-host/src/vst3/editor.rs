@@ -61,6 +61,7 @@ fn resize(hwnd: *mut c_void, r: &ViewRect) -> bool {
 
 pub(super) fn run(
     edit: &ComPtr<IEditController>,
+    close: Option<&AtomicBool>,
     mut tick: impl FnMut() -> Result<std::time::Duration>,
 ) -> Result<()> {
     let parent = Window::new()?;
@@ -110,7 +111,7 @@ pub(super) fn run(
                 parent.show();
                 sync_size()?;
                 let mut next = std::time::Instant::now();
-                while parent.open() {
+                while parent.open() && !close.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     let current = GetDpiForWindow(parent.0);
                     if current != dpi {
                         dpi = current;

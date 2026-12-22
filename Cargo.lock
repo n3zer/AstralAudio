@@ -98,6 +98,7 @@ dependencies = [
  "astral-engine",
  "astral-io",
  "astral-plugin-host",
+ "astral-vst-host",
  "cpal",
  "ctrlc",
  "rfd",
@@ -145,6 +146,19 @@ dependencies = [
  "thiserror 2.0.21",
  "vst3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "astral-vst-host"
+version = "0.1.0"
+dependencies = [
+ "astral-engine",
+ "astral-plugin-host",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

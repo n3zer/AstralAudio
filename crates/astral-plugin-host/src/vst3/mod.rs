@@ -189,6 +189,17 @@ pub struct Vst3Editor {
 impl Vst3Editor {
     #[cfg(windows)]
     pub fn run(self, initial: Option<Vst3State>, rate: u32, max: usize) -> Result<Vst3State> {
+        self.run_with_close(initial, rate, max, None)
+    }
+
+    #[cfg(windows)]
+    pub fn run_with_close(
+        self,
+        initial: Option<Vst3State>,
+        rate: u32,
+        max: usize,
+        close: Option<Arc<AtomicBool>>,
+    ) -> Result<Vst3State> {
         control(move |state| {
             let mut editor = Instance::for_editor(state.module(self.path)?, Some(&self.id))?;
             if let Some(data) = initial {
@@ -196,12 +207,19 @@ impl Vst3Editor {
             }
             let (ins, outs, _) = editor.prepare(rate, max)?;
             editor.connect(self.target)?;
-            editor.open_editor((ins, outs), rate, max, Some(self.feed.open()?), || {
-                // Monitor may retire or prepare processors while the view is modal.
-                if let Ok(job) = state.jobs.try_recv() {
-                    job(state);
-                }
-            })?;
+            editor.open_editor(
+                (ins, outs),
+                rate,
+                max,
+                Some(self.feed.open()?),
+                close.as_deref(),
+                || {
+                    // Monitor may retire or prepare processors while the view is modal.
+                    if let Ok(job) = state.jobs.try_recv() {
+                        job(state);
+                    }
+                },
+            )?;
             editor.get_state()
         })
     }
@@ -281,7 +299,7 @@ impl Vst3Plugin {
                 {
                     let mut editor = i.editor_copy(&id, state)?;
                     let (ins, outs, _) = editor.prepare(rate, max)?;
-                    editor.open_editor((ins, outs), rate, max, None, || {})?;
+                    editor.open_editor((ins, outs), rate, max, None, None, || {})?;
                     i.set_state(editor.get_state()?)?;
                     return Ok(true);
                 }
@@ -293,7 +311,7 @@ impl Vst3Plugin {
             self.try_prepare(rate, max)?;
             let buffers = self.buffers.as_ref().ok_or(Vst3Error::Missing)?;
             let buses = (buffers.inputs.len(), buffers.outputs.len());
-            self.with_instance(move |i| i.open_editor(buses, rate, max, None, || {}))
+            self.with_instance(move |i| i.open_editor(buses, rate, max, None, None, || {}))
         }
         #[cfg(not(windows))]
         Err(Vst3Error::Call("editor requires Windows"))
@@ -314,6 +332,42 @@ impl Vst3Plugin {
     pub fn parameters(&self) -> &[Parameter] {
         &self.parameters
     }
+    pub fn get_param(&mut self, id: u32) -> Result<f64> {
+        if !self.parameters.iter().any(|p| p.id == id) {
+            return Err(Vst3Error::Missing);
+        }
+        self.with_instance(move |i| {
+            let value = unsafe { i.edit_controller()?.getParamNormalized(id) };
+            if !(0.0..=1.0).contains(&value) {
+                return Err(Vst3Error::Call("getParamNormalized"));
+            }
+            Ok(value)
+        })
+    }
+
+    /// Update the controller only. Processor changes require a processing block.
+    pub fn set_param(&mut self, id: u32, value: f64) -> Result<()> {
+        if !self.parameters.iter().any(|p| p.id == id) || !(0.0..=1.0).contains(&value) {
+            return Err(Vst3Error::Call("invalid parameter"));
+        }
+        self.with_instance(move |i| {
+            check(
+                unsafe { i.edit_controller()?.setParamNormalized(id, value) },
+                "setParamNormalized",
+            )
+        })
+    }
+
+    /// Queue a normalized processor point for the next block without calling the controller.
+    pub fn queue_processor_edit(&self, id: u32, value: f64) -> bool {
+        self.target.record(id, value) == kResultOk
+    }
+
+    /// State restoration may change latency after the initial prepare.
+    pub fn current_latency(&mut self) -> Result<usize> {
+        self.with_instance(|i| Ok(unsafe { i.processor.getLatencySamples() as usize }))
+    }
+
     pub fn failure_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.failed)
     }

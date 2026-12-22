@@ -246,6 +246,7 @@ impl Instance {
         mut rate: u32,
         max: usize,
         mut session: Option<super::mirror::Session<'_>>,
+        close: Option<&std::sync::atomic::AtomicBool>,
         mut service: impl FnMut(),
     ) -> Result<()> {
         let shared = Arc::clone(&self.edits);
@@ -260,7 +261,7 @@ impl Instance {
         let mut buffers = super::Buffers::new(buses.0, buses.1);
         let mut left = vec![0.; max];
         let mut right = vec![0.; max];
-        super::editor::run(&controller, || {
+        super::editor::run(&controller, close, || {
             service();
             edits.refresh(&controller);
             let frames = max.min((rate / 100).max(1) as usize);
@@ -318,6 +319,13 @@ impl Instance {
             Ok(())
         }
     }
+    pub(super) fn edit_controller(&self) -> Result<&ComPtr<IEditController>> {
+        self.controller
+            .as_ref()
+            .map(|c| &c.edit)
+            .ok_or(Vst3Error::Missing)
+    }
+
     pub fn parameters(&self) -> Vec<Parameter> {
         let Some(ctrl) = &self.controller else {
             return vec![];

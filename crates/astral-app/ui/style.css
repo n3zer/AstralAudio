@@ -784,6 +784,26 @@ article[data-chain-over="true"] .well {
   border-radius: 3px;
   padding: 2px;
 }
+.slot[data-sandbox="crashed"] {
+  background: #392527;
+  border-color: #a55355;
+}
+.sandbox-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+.slot[data-sandbox="crashed"] .sandbox-status {
+  color: #ffada9;
+}
+.sandbox-status button {
+  padding: 2px 7px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
 .slot-head,
 .mix,
 .send {
