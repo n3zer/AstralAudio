@@ -70,6 +70,8 @@ pub enum Payload {
         vendor: String,
         latency_samples: usize,
         param_count: usize,
+        #[serde(default)]
+        has_sidechain: bool,
     },
     Params(Vec<Param>),
     Value(f64),

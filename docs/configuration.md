@@ -1,6 +1,6 @@
 # Configuration Reference
 
-All persistent files are UTF-8 JSON written atomically via temp-file + `sync_all` + rename (except `SessionPreset::save`/`ChainPreset::save` in `astral-plugin-host`, which write directly with `fs::write`).
+All persistent JSON files are UTF-8 written atomically via same-directory temp files, `sync_all()`, and `fs::rename()` (`SessionPreset::save`, `ChainPreset::save`, and `Settings::save` share `write_atomic` in `crates/astral-plugin-host/src/scan.rs` using `create_new` + PID/timestamp/sequence temp names with cleanup on failure).
 
 ## File Locations on Disk
 
@@ -15,6 +15,7 @@ Base config directory (`Settings::config_dir()` in [crates/astral-plugin-host/sr
 | `settings.json` | Plugin search paths, safety limiter, active scene, autostart mirror | `Settings::save` (atomic temp-file + `sync_all` + rename) | Missing → `Settings::default()`. Missing `plugin_search_paths` defaults to `[]`. Corrupt/invalid JSON logs a warning to `stderr` and falls back to `Settings::default()`. |
 | `last_session.json` | Auto-saved mixer session (debounced `600 ms`, flushed on exit/scene load/editor close) | `write_atomic` via `encode_session_without_auto_cables` | Missing or corrupt/invalid → falls back to `initial()` default session (`Input`, `Bus 1`, `Master`) with stderr log. |
 | `scenes/<Name>.json` | Named mixer scenes shown in the **Scenes** sidebar tab and tray menu | `scenes::save_scene` (atomic) | Invalid/corrupt scene returns an error when loaded; missing active scene clears `settings.active_scene` at startup. |
+| `active_app_routes.json` | Strictly transient crash-recovery journal for active `AppPool` app-to-cable routes (`[{ pid, exe_path, cable_id }]`) | `app_pool::write_routes` (atomic `json.tmp` + `sync_all` + rename; deleted when empty) | Recovered on startup after acquiring `Local\AstralAudio_SingleInstance` (resets recorded PIDs & live `exe_path` matches, then clears). Corrupt JSON is logged and discarded without blocking startup or resetting endpoints. |
 | `bindings.json` | Selected MIDI input device, global hotkeys, and MIDI CC/Note bindings | `BindingsStore::save` (atomic) | Missing or corrupt JSON → falls back to `BindingsStore::default()` (`midi_input: null`, `bindings: []`). |
 | User-chosen `*.astral` / `*.json` | Manually exported sessions or per-strip FX chains (Load/Save buttons or drag-and-drop) | `Action::Save` / `ChainPreset::save` | Validation failure returns an error and leaves the active session untouched. |
 | Registry: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `AstralAudio` | Windows startup launch entry (`"<exe>" --minimized`) | [autostart.rs](../crates/astral-app/src/autostart.rs) | Live registry value is the source of truth reported to the UI (overrides `settings.json`'s `start_with_windows` display). |

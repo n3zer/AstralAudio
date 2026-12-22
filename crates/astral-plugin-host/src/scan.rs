@@ -144,34 +144,11 @@ impl Settings {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::{
-            io::Write,
-            sync::atomic::{AtomicU64, Ordering},
-        };
-        static SEQ: AtomicU64 = AtomicU64::new(0);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(self)?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let tmp = path.with_extension(format!(
-            "tmp.{}.{stamp}.{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = (|| {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        write_atomic(path, &bytes)
     }
     pub fn scan(&self) -> Vec<PluginInfo> {
         let mut files = BTreeSet::new();
@@ -250,6 +227,33 @@ fn index(plugins: impl Iterator<Item = PluginInfo>) -> Vec<PluginInfo> {
         .collect();
     entries.sort_by_cached_key(|p| normalize(&p.name));
     entries
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{
+        io::Write,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = path.with_extension(format!(
+        "tmp.{}.{stamp}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]

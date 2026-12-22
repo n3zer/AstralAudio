@@ -63,22 +63,27 @@ impl Audio {
         let failed = plugin_ref.failure_flag();
         let slot = Arc::new(Slot(AtomicPtr::new(ptr::null_mut())));
         let processor = Arc::clone(&slot);
-        let worker = Worker::attach(request, rate, max, move |left, right, edits| {
-            processor
-                .with(|p| {
-                    for edit in edits {
-                        p.queue_processor_edit(edit.id, edit.value);
-                    }
-                    p.process(left, right);
-                    if failed.load(Relaxed) {
-                        Render::Failed
-                    } else {
-                        Render::Processed
-                    }
-                })
-                .unwrap_or(Render::Busy)
-        })
-        .map_err(|e| error("attach_failed", e))?;
+        let worker =
+            Worker::attach_with_sidechain(request, rate, max, move |left, right, key, edits| {
+                processor
+                    .with(|p| {
+                        for edit in edits {
+                            p.queue_processor_edit(edit.id, edit.value);
+                        }
+                        if key.is_some() && p.has_sidechain() {
+                            p.process_with_sidechain(left, right, key);
+                        } else {
+                            p.process_with_sidechain(left, right, None);
+                        }
+                        if failed.load(Relaxed) {
+                            Render::Failed
+                        } else {
+                            Render::Processed
+                        }
+                    })
+                    .unwrap_or(Render::Busy)
+            })
+            .map_err(|e| error("attach_failed", e))?;
         if let Some(p) = plugin.take() {
             slot.0.store(Box::into_raw(Box::new(p)), Release);
         }

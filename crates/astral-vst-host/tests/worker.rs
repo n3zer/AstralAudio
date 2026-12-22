@@ -213,6 +213,7 @@ fn pro_q_state() -> Result<(), Box<dyn std::error::Error>> {
         vendor,
         latency_samples,
         param_count,
+        ..
     } = send(Request::GetInfo)?
     else {
         return Err("missing info".into());

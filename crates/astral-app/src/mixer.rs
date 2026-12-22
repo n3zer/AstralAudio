@@ -18,6 +18,7 @@ use tauri::{
 };
 
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
+const DEFAULT_DEVICE_DEBOUNCE: Duration = Duration::from_millis(350);
 const TRAY_ID: &str = "main";
 const SCENE_MENU_PREFIX: &str = "scene:";
 
@@ -82,6 +83,7 @@ struct Console {
 type Shared = Mutex<Console>;
 type ManagedHotkeys = Mutex<Option<HotkeyManager>>;
 type ManagedMidi = Mutex<Option<MidiManager>>;
+type ManagedDefaultWatch = Mutex<Option<astral_io::default_watch::DefaultDeviceWatcher>>;
 type Reply = std::result::Result<(), String>;
 
 #[derive(Deserialize)]
@@ -1046,13 +1048,11 @@ impl Console {
                     if !s.channels.iter().any(|c| c.id == id) {
                         return Err("Sidechain source no longer exists".into());
                     }
-                    if (self.audio.live.is_none() && self.audio.sandbox_vst3)
-                        || s.channels[i].chain.slots[j].format
-                            != astral_plugin_host::PluginFormat::Vst3
+                    if s.channels[i].chain.slots[j].format != astral_plugin_host::PluginFormat::Vst3
                         || (self.audio.live.is_some() && !self.audio.has_sidechain(key))
                     {
                         return Err(
-                            "Sidechain requires an in-process VST3 with an auxiliary input".into(),
+                            "Sidechain requires a VST3 insert with an auxiliary input".into()
                         );
                     }
                 }
@@ -1772,8 +1772,22 @@ fn wake_service(app: &AppHandle) {
 }
 
 fn service(app: AppHandle) {
+    use astral_io::default_watch::{DefaultChange, DefaultChangeDebouncer};
     let mut last_latency: Option<LatencyInfo> = None;
+    let mut default_debouncer = DefaultChangeDebouncer::new(DEFAULT_DEVICE_DEBOUNCE);
+    let mut deferred_default = DefaultChange::NONE;
     loop {
+        let incoming_default = app
+            .state::<ManagedDefaultWatch>()
+            .inner()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or(DefaultChange::NONE, |w| w.take_changes());
+        let now = Instant::now();
+        if !incoming_default.is_empty() {
+            default_debouncer.record(incoming_default, now);
+        }
         let mut c = locked(&app);
         let console = &mut *c;
         if let Err(err) = console.audio.service_routes(&console.session) {
@@ -1785,6 +1799,45 @@ fn service(app: AppHandle) {
         }
         if changed && let Some(w) = app.get_webview_window("mixer") {
             let _ = w.emit("changed", console.audio.take_editor_error());
+        }
+        if console.audio.live.is_none() {
+            default_debouncer.clear();
+            deferred_default = DefaultChange::NONE;
+        } else {
+            if let Some(ready) = default_debouncer.take_ready(now) {
+                deferred_default.merge(ready);
+            }
+            if !deferred_default.is_empty() {
+                if !default_device_rebind_needed(
+                    &console.session,
+                    &console.audio.devices,
+                    deferred_default,
+                ) {
+                    deferred_default = DefaultChange::NONE;
+                } else if console.editing.is_none() {
+                    // Defer restart while an in-process plugin editor is open.
+                    deferred_default = DefaultChange::NONE;
+                    let rebind_result = console
+                        .audio
+                        .stop()
+                        .and_then(|()| console.audio.start(&mut console.session));
+                    let notice = match rebind_result {
+                        Ok(()) => {
+                            console.engine_error = None;
+                            "Default audio device changed; audio reconnected".to_owned()
+                        }
+                        Err(err) => {
+                            let msg = format!("Default audio device rebind failed: {err}");
+                            console.engine_error = Some(err.to_string());
+                            eprintln!("[default-watch] {msg}");
+                            msg
+                        }
+                    };
+                    if let Some(w) = app.get_webview_window("mixer") {
+                        let _ = w.emit("changed", Some(notice));
+                    }
+                }
+            }
         }
         let save = c.take_autosave(false);
         let failed = c
@@ -1803,6 +1856,9 @@ fn service(app: AppHandle) {
         let wait_save = c
             .dirty_since
             .map(|t| AUTOSAVE_DEBOUNCE.saturating_sub(t.elapsed()));
+        let wait_default = default_debouncer.remaining(Instant::now());
+        let next_wait =
+            |cap: Option<Duration>| [wait_save, wait_default, cap].into_iter().flatten().min();
         let Some(live) = &mut c.audio.live else {
             last_latency = None;
             drop(c);
@@ -1811,7 +1867,7 @@ fn service(app: AppHandle) {
             {
                 eprintln!("Auto-save failed ({}): {err}", path.display());
             }
-            if let Some(wait) = wait_save {
+            if let Some(wait) = next_wait(None) {
                 std::thread::park_timeout(wait);
             } else {
                 std::thread::park();
@@ -1830,7 +1886,9 @@ fn service(app: AppHandle) {
             {
                 eprintln!("Auto-save failed ({}): {err}", path.display());
             }
-            std::thread::park_timeout(Duration::from_millis(250));
+            std::thread::park_timeout(
+                next_wait(Some(Duration::from_millis(250))).unwrap_or(Duration::from_millis(250)),
+            );
             continue;
         };
         let emit_latency = current_latency != last_latency;
@@ -1858,13 +1916,21 @@ fn service(app: AppHandle) {
             }
         }
 
-        std::thread::park_timeout(Duration::from_millis(33));
+        std::thread::park_timeout(
+            next_wait(Some(Duration::from_millis(33))).unwrap_or(Duration::from_millis(33)),
+        );
     }
 }
 pub fn run(start_minimized: bool) -> Result {
+    let config_dir = Settings::config_dir().ok();
+    let app_pool = config_dir.as_ref().map_or_else(AppPool::default, |dir| {
+        AppPool::recover(
+            dir.join("active_app_routes.json"),
+            &mut WindowsEndpointRouter,
+        )
+    });
     let mut settings = Settings::read()?;
     let index = settings.scan();
-    let config_dir = Settings::config_dir().ok();
     let last_session_path = config_dir.as_ref().map(|dir| dir.join("last_session.json"));
     let scenes_dir = config_dir.as_ref().map(|dir| dir.join("scenes"));
     let settings_path = config_dir.as_ref().map(|dir| dir.join("settings.json"));
@@ -1928,7 +1994,7 @@ pub fn run(start_minimized: bool) -> Result {
         settings_path,
         app_state_path,
         app_state,
-        app_pool: AppPool::default(),
+        app_pool,
         engine_error,
         bindings_path,
         bindings,
@@ -1940,6 +2006,9 @@ pub fn run(start_minimized: bool) -> Result {
         .manage(Mutex::new(console))
         .manage(Mutex::new(None::<HotkeyManager>))
         .manage(Mutex::new(None::<MidiManager>))
+        .manage(Mutex::new(
+            None::<astral_io::default_watch::DefaultDeviceWatcher>,
+        ))
         .invoke_handler(tauri::generate_handler![
             get_state_snapshot,
             get_autostart,
@@ -1979,7 +2048,18 @@ pub fn run(start_minimized: bool) -> Result {
             let worker = std::thread::Builder::new()
                 .name("mixer-control".into())
                 .spawn(move || service(handle))?;
-            app.manage(worker.thread().clone());
+            let worker_thread = worker.thread().clone();
+            match astral_io::default_watch::DefaultDeviceWatcher::start(Some(worker_thread.clone()))
+            {
+                Ok(watcher) => {
+                    *app.state::<ManagedDefaultWatch>()
+                        .inner()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(watcher);
+                }
+                Err(err) => eprintln!("[default-watch] unavailable: {err}"),
+            }
+            app.manage(worker_thread);
             let hk_handle = app.handle().clone();
             let hotkeys = HotkeyManager::start(Arc::new(move |target| {
                 dispatch_binding_target(&hk_handle, target, None);
@@ -2038,6 +2118,11 @@ pub fn run(start_minimized: bool) -> Result {
                         "quit" => {
                             release_all_apps(app);
                             flush_session(app);
+                            app.state::<ManagedDefaultWatch>()
+                                .inner()
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .take();
                             app.state::<ManagedHotkeys>()
                                 .inner()
                                 .lock()
@@ -2083,6 +2168,11 @@ pub fn run(start_minimized: bool) -> Result {
                 let _ = locked(app).audio.stop();
                 release_all_apps(app);
                 flush_session(app);
+                app.state::<ManagedDefaultWatch>()
+                    .inner()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
                 app.state::<ManagedHotkeys>()
                     .inner()
                     .lock()
@@ -2214,6 +2304,44 @@ mod tests {
         );
         assert!(c.apply(set_key(0, 3)).is_err()); // Input already sends to Master.
         assert_eq!(before, c.audio.encode_session(&c.session)?);
+        Ok(())
+    }
+
+    #[test]
+    fn sandboxed_sidechain_cycle_rejection_and_persistence() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-sc-sbx-{}.json", std::process::id()));
+        let mut c = sidechain_console();
+        c.audio.sandbox_vst3 = true;
+
+        c.apply(set_key(1, 1))?;
+        c.apply(set_key(2, 2))?;
+        let before = c.audio.encode_session(&c.session)?;
+        assert!(c.apply(set_key(1, 1)).is_ok()); // Updating same valid key stays ok.
+        assert!(c.apply(set_key(1, 2)).is_err()); // Self-loop rejected.
+        assert!(
+            c.apply(set_key(1, 3))
+                .unwrap_err()
+                .to_string()
+                .contains("feedback")
+        ); // Mutual cycle rejected.
+        assert!(c.apply(set_key(0, 3)).is_err()); // Cycle with ordinary send rejected.
+        assert_eq!(before, c.audio.encode_session(&c.session)?);
+
+        c.audio.save(&c.session, &path)?;
+        let mut restored = offline();
+        restored.audio.sandbox_vst3 = true;
+        restored
+            .audio
+            .load(&mut restored.session, None, &path, &[])?;
+        std::fs::remove_file(path)?;
+        assert_eq!(
+            restored.snapshot()["channels"][1]["slots"][0]["sidechain_source"],
+            1
+        );
+        assert_eq!(
+            restored.snapshot()["channels"][2]["slots"][0]["sidechain_source"],
+            2
+        );
         Ok(())
     }
 

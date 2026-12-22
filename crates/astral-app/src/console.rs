@@ -224,6 +224,33 @@ pub fn output_label(source: &OutputSource) -> String {
     }
 }
 
+/// True when any active channel follows the OS default device matching `change`.
+/// Input channels currently overridden by an enabled virtual cable ignore default-input changes.
+pub fn default_device_rebind_needed(
+    session: &SessionPreset,
+    devices: &HashMap<u32, Device>,
+    change: astral_io::default_watch::DefaultChange,
+) -> bool {
+    if change.is_empty() {
+        return false;
+    }
+    session.channels.iter().any(|c| {
+        if change.input {
+            let cable_override = c.role == Role::Input
+                && devices
+                    .get(&c.id)
+                    .is_some_and(|d| d.expose_as_virtual_device && d.virtual_cable_id.is_some());
+            if !cable_override
+                && channel_input_source(c.role, c.input_device.as_deref()) == InputSource::Default
+            {
+                return true;
+            }
+        }
+        change.output
+            && channel_output_source(c.role, c.output_device.as_deref()) == OutputSource::Default
+    })
+}
+
 fn append_monitor_routes(routes: &mut Vec<Route>, output_count: usize) {
     for i in 0..output_count {
         routes.push(Route::between(
@@ -591,7 +618,11 @@ impl Audio {
             .extend(map_monitor_output_ids(&ids, failed));
     }
     pub fn has_sidechain(&self, key: (u32, usize)) -> bool {
-        matches!(self.slots.get(&key), Some((_, Editor::Vst3(_, true))))
+        match self.slots.get(&key) {
+            Some((_, Editor::Vst3(_, true))) => true,
+            Some((_, Editor::Sandbox(handle))) => handle.has_sidechain(),
+            _ => false,
+        }
     }
 
     pub fn shift_sources(&mut self, id: u32, at: usize, insert: bool) {
@@ -1151,6 +1182,58 @@ mod tests {
             (&[0.5; 4][..], &[-0.5; 4][..])
         );
         Ok(())
+    }
+
+    #[test]
+    fn default_device_rebind_checks_active_default_sources() {
+        use astral_io::default_watch::DefaultChange;
+        let render = DefaultChange {
+            input: false,
+            output: true,
+        };
+        let capture = DefaultChange {
+            input: true,
+            output: false,
+        };
+        let mut s = initial();
+        let mut devices = HashMap::new();
+        assert!(default_device_rebind_needed(&s, &devices, render));
+        assert!(default_device_rebind_needed(&s, &devices, capture));
+        assert!(!default_device_rebind_needed(
+            &s,
+            &devices,
+            DefaultChange::NONE
+        ));
+
+        // Explicit devices ignore default-device notifications.
+        s.channels[0].input_device = Some("USB Mic".into());
+        s.channels[2].output_device = Some("Headphones".into());
+        assert!(!default_device_rebind_needed(&s, &devices, render));
+        assert!(!default_device_rebind_needed(&s, &devices, capture));
+
+        // Virtual cable override on Input ignores default-input changes.
+        s.channels[0].input_device = None;
+        devices.insert(
+            s.channels[0].id,
+            Device {
+                expose_as_virtual_device: true,
+                virtual_cable_id: Some(0),
+                ..Default::default()
+            },
+        );
+        assert!(!default_device_rebind_needed(&s, &devices, capture));
+
+        // Disabled cable falls back to hardware Default input.
+        devices
+            .get_mut(&s.channels[0].id)
+            .unwrap()
+            .expose_as_virtual_device = false;
+        assert!(default_device_rebind_needed(&s, &devices, capture));
+
+        // Group explicitly bound to Default input also triggers rebind on capture change.
+        s.channels[0].input_device = Some("USB Mic".into());
+        s.channels[1].input_device = Some("__default__".into());
+        assert!(default_device_rebind_needed(&s, &devices, capture));
     }
 }
 

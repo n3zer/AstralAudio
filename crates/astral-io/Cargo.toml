@@ -2,6 +2,7 @@
 name = "astral-io"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 
 [dependencies]
 cpal = "0.16"

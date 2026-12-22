@@ -1,4 +1,5 @@
 pub mod apps;
+pub mod default_watch;
 pub mod shm;
 
 use cpal::traits::{DeviceTrait, HostTrait};

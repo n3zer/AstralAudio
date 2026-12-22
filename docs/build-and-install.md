@@ -66,7 +66,7 @@ cargo test --workspace
 ```
 
 Current verified suite counts (Windows 11 x64):
-- Rust workspace: **133 passed, 8 ignored** (`astral-app`: 45 passed / 1 ignored; `astral-engine`: 27 passed; `astral-io`: 23 passed / 1 ignored; `astral-plugin-host`: 20 passed / 3 ignored; `astral-vst-host`: 10 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+- Rust workspace: **143 passed, 8 ignored** (`astral-app`: 50 passed / 1 ignored; `astral-engine`: 27 passed; `astral-io`: 26 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 11 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests
@@ -237,4 +237,4 @@ On a **clean quit** (tray → **Quit**, or closing via app exit), `astral-app` a
 If `astral-app` was force-killed or crashed while apps were routed to a virtual cable:
 - Open **Windows Settings → System → Sound → Volume mixer** (Windows 11), find the affected app, and change its **Output device** back to **Default** (or click **Reset** under **Reset sound devices and volumes for all apps to the recommended defaults**).
 - If `AstralAudioVad` is already uninstalled, restarting the affected app typically makes Windows fall back to the default playback device automatically.
-- Note that `astral-app` does not persist app bindings across restarts, so relaunching `astral-app` alone will **not** automatically clear an override left behind by a previously killed instance; reset the app in Windows Volume mixer or re-pick and clear it via the **Source** picker (if the app's PID is still active).
+- If `astral-app` crashed or was force-killed while apps were routed, **relaunching `astral-app`** automatically recovers leftover overrides from `%APPDATA%\AstralAudio\active_app_routes.json` (resetting recorded PIDs and matching live processes by `exe_path`) and clears the journal afterward. Otherwise reset the affected app manually in Windows Volume mixer.

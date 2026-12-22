@@ -53,6 +53,7 @@ pub enum Health {
 struct Monitor {
     failed: AtomicBool,
     editing: AtomicBool,
+    has_sidechain: AtomicBool,
     editor_error: Mutex<Option<String>>,
     reason: Mutex<Option<String>>,
     reloading: AtomicBool,
@@ -109,6 +110,9 @@ pub struct Handle {
 impl Handle {
     pub fn editing(&self) -> bool {
         self.monitor.editing.load(Ordering::Acquire)
+    }
+    pub fn has_sidechain(&self) -> bool {
+        self.monitor.has_sidechain.load(Ordering::Acquire)
     }
     pub fn take_editor_error(&self) -> Option<String> {
         self.monitor
@@ -396,6 +400,7 @@ pub struct Insert {
     left: Vec<f32>,
     right: Vec<f32>,
     latency: usize,
+    has_sidechain: bool,
 }
 impl Insert {
     pub fn load(binary: &Path, slot: &mut PresetSlot, rate: u32, max: usize) -> Result<Self> {
@@ -418,6 +423,7 @@ impl Insert {
             left: vec![0.; max],
             right: vec![0.; max],
             latency: 0,
+            has_sidechain: false,
         };
         if let Some(component) = &slot.component_state {
             insert.set_state(component, slot.controller_state.as_deref())?;
@@ -425,17 +431,28 @@ impl Insert {
         let Payload::Info {
             name,
             latency_samples,
+            has_sidechain,
             ..
         } = insert.control.request(Request::GetInfo)?
         else {
             return Err(Error::Protocol);
         };
         insert.latency = latency_samples;
+        insert.has_sidechain = has_sidechain;
+        insert
+            .control
+            .handle
+            .monitor
+            .has_sidechain
+            .store(has_sidechain, Ordering::Release);
         // Stateless plugins may reject capture. Preserve any successful restore.
         let _ = insert.control.request(Request::GetState);
         insert.control.ack(attach)?;
         slot.name = name;
         Ok(insert)
+    }
+    pub fn has_sidechain(&self) -> bool {
+        self.has_sidechain
     }
     pub fn handle(&self) -> Handle {
         self.control.handle.clone()
@@ -475,6 +492,14 @@ impl AudioPlugin for Insert {
         self.latency
     }
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_with_sidechain(left, right, None);
+    }
+    fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
         if self.control.handle.monitor.failed.load(Ordering::Acquire) {
             return;
         }
@@ -482,10 +507,12 @@ impl AudioPlugin for Insert {
         if n != right.len() || n > self.left.len() {
             return;
         }
-        // process_block further clamps the budget to 75% of the actual block.
-        if self.audio.process_block(
+        let key = if self.has_sidechain { sidechain } else { None };
+        // process_block_with_sidechain further clamps the budget to 75% of the actual block.
+        if self.audio.process_block_with_sidechain(
             [left, right],
             [&mut self.left, &mut self.right],
+            key,
             n,
             Duration::from_millis(4),
         ) {

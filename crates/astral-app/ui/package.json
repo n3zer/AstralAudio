@@ -1,5 +1,7 @@
 {
   "name": "astral-mixer",
+  "version": "0.2.6",
+  "author": "nez3r <kirill.mel07@gmail.com>",
   "private": true,
   "type": "module",
   "scripts": {

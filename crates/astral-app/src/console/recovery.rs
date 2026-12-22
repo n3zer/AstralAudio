@@ -81,6 +81,15 @@ impl AudioPlugin for Prepared {
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         self.inner.with(|p| p.process(l, r));
     }
+    fn process_with_sidechain(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        self.inner
+            .with(|p| p.process_with_sidechain(l, r, sidechain));
+    }
 }
 
 type Key = (u32, usize);
@@ -183,6 +192,7 @@ impl Audio {
         }
         // Only replace the FX chain. The mixer recalculates PDC on publication.
         publisher.publish(Arc::new(FxChain::new(fx, rate, n)?))?;
+        self.reroute_pending |= !self.sidechains.is_empty();
         self.recovery
             .processors
             .insert(key, Arc::downgrade(&replacement));

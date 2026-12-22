@@ -83,11 +83,12 @@ worker (one editor per worker, no `SetParent` embedding). Loading a full session
 restarts the live engine stream with the new graph (preserving `monitor_enabled`).
 Adding a bus while the engine is running restarts the stream with the new graph.
 
-In-process VST3 inserts with an active stereo or mono `kAux` bus display a compact
-`SC` sidechain source selector (post-fader key; cycles rejected; omitted from JSON
-when `None` and cleaned up on source/slot deletion). Sandboxed VST3 inserts show a
-`Crashed` badge and `Reload` button if the worker exits or hangs, and do not
-support sidechain yet.
+VST3 inserts (both in-process and sandboxed via `astral-vst-host.exe`) with an
+active stereo or mono `kAux` bus display a compact `SC` sidechain source selector
+(post-fader key; cycles rejected; omitted from JSON when `None`; preserved across
+sandboxed worker crash/reload; cleaned up on source/slot deletion). Sandboxed
+VST3 inserts show a `Crashed` badge and `Reload` button if the worker exits or
+hangs.
 
 The v1 session stores strips in display order. Routing uses stable numeric IDs.
 Each strip stores a zero-based `virtual_cable_id` separately from its local

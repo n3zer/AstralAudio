@@ -2,6 +2,7 @@
 name = "astral-vst-host"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 
 [dependencies]
 astral-engine.workspace = true

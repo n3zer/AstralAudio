@@ -6,8 +6,9 @@ resolver = "3"
 name = "astral-audio"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.6"
 edition = "2024"
+authors = ["nez3r <kirill.mel07@gmail.com>"]
 
 [workspace.dependencies]
 astral-engine = { path = "crates/astral-engine" }

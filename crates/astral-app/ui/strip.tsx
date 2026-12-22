@@ -838,8 +838,7 @@ function Insert({
           <button
             className="plugin-name truncate"
             disabled={crashed || reloading}
-            title={reason ?? (editorAction + " " + s.name + " editor" +
-              (s.sandboxed ? " · Sidechain requires in-process VST3" : ""))}
+            title={reason ?? (editorAction + " " + s.name + " editor")}
             onClick={() => edit(i, j)}
           >
             {s.editing ? "Editing · " : ""}
@@ -857,7 +856,7 @@ function Insert({
           </button>
         )}
       </div>
-      {s.has_sidechain && !s.sandboxed && (
+      {s.has_sidechain && (
         <label className="sidechain">
           SC
           <select

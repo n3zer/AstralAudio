@@ -1,7 +1,7 @@
 //! Presets reference executable native libraries. Only instantiate trusted presets.
 use crate::{
     PluginFormat, PluginInfo,
-    scan::{inspect, normalize},
+    scan::{inspect, normalize, write_atomic},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -221,7 +221,7 @@ impl SessionPreset {
     }
     pub fn save(&self, path: &Path) -> Result<(), PresetError> {
         self.validate()?;
-        fs::write(path, serde_json::to_vec_pretty(self)?)?;
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 }
@@ -315,7 +315,7 @@ impl ChainPreset {
     }
     pub fn save(&self, path: &Path) -> Result<(), PresetError> {
         self.validate()?;
-        fs::write(path, serde_json::to_vec_pretty(self)?)?;
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 }
@@ -323,6 +323,44 @@ impl ChainPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn atomic_preset_saves() -> Result<(), PresetError> {
+        let dir = std::env::temp_dir().join(format!("astral-presets-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("preset.json");
+        let session = SessionPreset {
+            schema_version: version(),
+            channels: vec![],
+        };
+        let chain = ChainPreset {
+            schema_version: version(),
+            slots: vec![],
+        };
+
+        session.save(&path)?;
+        assert_eq!(SessionPreset::load(&path)?, session);
+        // An in-place write would also change the contents of the hard link.
+        let original = dir.join("original.json");
+        fs::hard_link(&path, &original)?;
+        chain.save(&path)?;
+        assert_eq!(ChainPreset::load(&path)?, chain);
+        assert_eq!(SessionPreset::load(&original)?, session);
+        fs::remove_file(&original)?;
+        fs::hard_link(&path, &original)?;
+        session.save(&path)?;
+        assert_eq!(ChainPreset::load(&original)?, chain);
+        fs::remove_file(&original)?;
+        fs::remove_file(&path)?;
+
+        // A directory cannot be replaced by a file, forcing rename to fail.
+        fs::create_dir(&path)?;
+        assert!(session.save(&path).is_err());
+        fs::remove_dir(&path)?;
+        assert!(fs::read_dir(&dir)?.next().is_none());
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn resolution_priority() {
         let info = |id: &str, name: &str, path: &str| PluginInfo {

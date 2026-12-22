@@ -36,22 +36,31 @@ setting.
   `reject_remote_clients(true)`), spawned with `CREATE_NO_WINDOW`. `Client`
   drives a single-threaded Tokio runtime on a dedicated `"vst-control"` thread.
 - **Audio transport (`src/shm.rs`)**:
-  Single-flight stereo shared memory (`Local\AstralVstShm_<pid>_<seq>`, magic
-  `b"AVST"`, version `2`) with a `256`-slot SPSC parameter-edit ring
-  (`ParamChange { id: u32, value: f64 }`) and 4 preallocated stereo float32
-  planes (2 input + 2 output). Supports both Win32 auto-reset events
-  (`AudioClient::create()`) and counter-only polling
+  Single-flight worker-internal **SHM v3** (`Local\AstralVstShm_<pid>_<seq>`,
+  magic `b"AVST"`, version `3` — strictly internal to `astral-vst-host` and
+  distinct from `Global\AstralAudio_Shm_v2`) with a `256`-slot SPSC
+  parameter-edit ring (`ParamChange { id: u32, value: f64 }`),
+  `sidechain_present: AtomicU32` flag, and **6 preallocated stereo `f32` planes**
+  (2 main input + 2 main output + `sc_left`/`sc_right` key input). Supports both
+  Win32 auto-reset events (`AudioClient::create()`) and counter-only polling
   (`AudioClient::create_polling()`). `Insert::load()` currently selects polling
   mode to avoid OS millisecond timer tick rounding (worker idles with a `100 µs`
   sleep when no block is pending).
+- **Sidechain (`kAux`) transport (`src/protocol.rs`, `src/audio.rs`, `src/insert.rs`)**:
+  `Payload::Info` reports `has_sidechain`, exposed via `Insert::has_sidechain()`
+  and `Handle::has_sidechain()`. `Insert::process_with_sidechain` copies key
+  audio only when supported and present (otherwise clears `sidechain_present`),
+  and `Worker::attach_with_sidechain` passes `Some(key)` when `sidechain_present`
+  is set and the plugin has an active `kAux` bus (`None` otherwise for silent
+  fallback). Crash/reload preserves `sidechain_source` bindings cleanly.
 - **Bounded timeout & dry bypass (`src/insert.rs`)**:
-  `Insert::process` uses a `4 ms` timeout further clamped to `75%` of the
-  current block duration (`4.0 ms` at 256 frames / 48 kHz). Any timeout, stale
-  completion, fault, or non-`Ready` state falls back immediately to dry
-  passthrough and increments `bypass_count()`. Measured round-trip overhead at
-  48 kHz / 256 frames is `~5.8 µs` median / `~10.2 µs` P99 (local debug
-  `tests/audio.rs::round_trip`: `4.7 µs` median / `8.3 µs` P95 / `12.4 µs` P99,
-  0 bypasses).
+  `Insert::process_with_sidechain` uses a `4 ms` timeout further clamped to
+  `75%` of the current block duration (`4.0 ms` at 256 frames / 48 kHz). Any
+  timeout, short slice, stale completion, fault, or non-`Ready` state falls
+  back immediately to dry passthrough and increments `bypass_count()`. Measured
+  round-trip overhead at 48 kHz / 256 frames is `~5.8 µs` median / `~10.2 µs`
+  P99 (local debug `tests/audio.rs::round_trip`: `7.4 µs` median / `9.8 µs` P95 /
+  `12.7 µs` P99, 0 bypasses).
 - **Crash/hang detection, state caching & reload (`src/insert.rs`)**:
   The supervisor polls every `100 ms` for process exit, `probe.faulted()`, and
   stuck `request_seq` (`> 2 s`). Last-known-good `Vst3State` is cached on load,
@@ -77,6 +86,4 @@ Ignored tests requiring `ASTRAL_PRO_Q4` pointing to a trusted Pro-Q 4 `.vst3`:
 
 ## Known Limitations
 
-- **No sidechain (`kAux`) transport**: SHM v2 carries only stereo main input/output
-  planes; sidechain routing requires an in-process VST3 insert.
 - **No OS sandboxing**: Provides crash/hang isolation only, not security containment.

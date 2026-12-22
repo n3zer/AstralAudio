@@ -50,19 +50,18 @@ Changing between **Follow Monitor** and **Independent** updates only that output
 
 ### Route a Sidechain Key to a VST3 Effect (`SC`)
 
-1. Make sure **Settings → Sandbox VST3 (experimental)** is off when loading the insert (sandboxed VST3 inserts do not support sidechain yet).
-2. Insert an in-process VST3 effect that exposes a stereo or mono `kAux` input bus (e.g., a dynamic EQ or compressor).
-3. On the insert row, use the compact **SC** dropdown to choose another channel as the post-fader key source (or **None** to disconnect and fall back to silent key input).
-4. Cycles are rejected automatically—self-loops, mutual sidechain loops, and cycles combining ordinary sends with sidechains return an error and roll back.
-5. Deleting the source channel or removing the insert slot cleans up the sidechain binding automatically; moving a slot shifts/carries its binding and rolls back if it would introduce a cycle.
+1. Insert a VST3 effect (in-process or sandboxed via `astral-vst-host.exe`) that exposes a stereo or mono `kAux` input bus (e.g., a dynamic EQ or compressor).
+2. On the insert row, use the compact **SC** dropdown to choose another channel as the post-fader key source (or **None** to disconnect and fall back to silent key input).
+3. Cycles are rejected automatically—self-loops, mutual sidechain loops, and cycles combining ordinary sends with sidechains return an error and roll back.
+4. Deleting the source channel or removing the insert slot cleans up the sidechain binding automatically; moving a slot shifts/carries its binding and rolls back if it would introduce a cycle. Sandboxed worker crash/reload preserves the `sidechain_source` binding.
 
 ### Use Experimental VST3 Process Isolation (`Sandbox VST3`)
 
 1. Build or deploy `astral-vst-host.exe` in the **same folder** as `astral-app.exe`.
 2. Toggle **Settings → Sandbox VST3 (experimental)** (persisted as `sandbox_vst3` in `app_state.json`; default `false`).
 3. Only **newly loaded** VST3 inserts use worker processes; CLAP inserts and already-loaded in-process inserts remain untouched.
-4. Click the plugin name while the engine is running to toggle its standalone Win32 editor window (no `SetParent` embedding). Note: sidechain (`SC`) is unavailable on sandboxed inserts.
-5. If a worker crashes or hangs, audio bypasses dry immediately and the slot displays a **Crashed** badge with a **Reload** button (also in the right-click menu). Reloading restarts the worker with the last-known-good cached state while keeping neighboring plugins' live DSP state intact.
+4. Click the plugin name while the engine is running to toggle its standalone Win32 editor window (no `SetParent` embedding). Sidechain-capable VST3 inserts expose the same **SC** selector over worker-internal SHM v3.
+5. If a worker crashes or hangs, audio bypasses dry immediately and the slot displays a **Crashed** badge with a **Reload** button (also in the right-click menu). Reloading restarts the worker with the last-known-good cached state while keeping neighboring plugins' live DSP state and `sidechain_source` bindings intact.
 
 ### Everyday Mixer Shortcuts & Controls
 
@@ -85,13 +84,14 @@ Windows `SetPersistedDefaultAudioEndpoint` updates the persisted default endpoin
 
 ### Force-Killing `astral-app` Leaves Auto-Routed Apps on a Virtual Cable
 
-Transient per-app endpoint overrides are reset only during clean exit (`Quit` in the tray menu or normal app shutdown), channel release, hot-swap, or session/scene load. Killing the process via Task Manager, `Stop-Process -Force`, or a crash skips `release_all_apps()`, leaving routed apps directed at `Astral Virtual Output N` / `AstralAudio Virtual Cable N` in Windows.
-- **Fix**: Open **Windows Settings → System → Sound → Volume mixer** and switch the affected app back to **Default** (or reset all app sound devices). Reopening `astral-app` alone will not restore those overrides because `AppPool` is not persisted.
+Transient per-app endpoint overrides are reset on clean exit (`Quit` in the tray menu or normal app shutdown), channel release, hot-swap, or session/scene load. In addition, `AppPool` keeps an atomic transient journal at `%APPDATA%\AstralAudio\active_app_routes.json` (`[{ pid, exe_path, cable_id }]`).
+- **Fix**: Relaunch `astral-app` (after acquiring `Local\AstralAudio_SingleInstance`, `AppPool::recover()` automatically resets recorded PIDs and matching live `exe_path` sessions and clears the journal), or switch the affected app back to **Default** in **Windows Settings → System → Sound → Volume mixer**.
 
-### `OutputSource::Default` / `InputSource::Default` Does Not Follow Mid-Stream Windows Default Changes
+### Windows Default Device Changes Do Not Rebind (or Rebind Is Deferred)
 
-`LiveStream::start_with_cables` resolves the Windows default device once when the stream starts; there is no `IMMNotificationClient` listener for OS default-device changes.
-- **Fix**: In **Settings → Audio**, click **Stop Engine** then **Start Engine** (or re-select the device) after changing the Windows default playback/recording device.
+`astral-app` watches `eConsole` render/capture default-device changes via `IMMNotificationClient` (`crates/astral-io/src/default_watch.rs`), debounces bursts for `350 ms`, and automatically restarts affected `OutputSource::Default` / non-cable-overridden `InputSource::Default` streams while preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables.
+- If an **in-process** plugin editor is open, rebind is intentionally deferred until the editor closes.
+- If the watcher fails to register (logged as `[default-watch] unavailable: ...` on `stderr`), click **Stop Engine** then **Start Engine** in **Settings → Audio**.
 
 ### Virtual Cables Fail with `virtual cables require a 48 kHz playback clock`
 
@@ -103,10 +103,9 @@ Transient per-app endpoint overrides are reset only during clean exit (`Quit` in
 `AstralAudioVad` provides 8 cable slots (`Cable 1`–`Cable 8`). Each slot supports **one** render owner (`IN` strip, manual or auto-pooled) and **one** capture owner (`BUS` or `OUT` strip).
 - **Fix**: Clear unused app sources, turn off unused manual `Playback In` / `Virtual Mic` bindings, or combine multiple sources onto one bus/output using mixer sends instead of assigning a separate cable per strip.
 
-### Sandboxed VST3 Fails to Load or `SC` Sidechain Selector Is Hidden
+### Sandboxed VST3 Fails to Load
 
 - If a slot displays `Load failed` mentioning `astral-vst-host.exe`, ensure `astral-vst-host.exe` is built and placed in the exact same folder as `astral-app.exe` (or disable **Settings → Sandbox VST3 (experimental)**).
-- Sandboxed VST3 inserts run stereo main I/O only—`SC` is hidden on them and `Action::SetInsertSidechain` rejects them. Load the insert in-process if you need `kAux` sidechain input.
 - If the engine is stopped while **Sandbox VST3 (experimental)** is on, opening a VST3 editor returns `"Start the engine to open a sandbox editor"`.
 
 ### Second GUI Instance Exits Immediately

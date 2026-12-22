@@ -1,4 +1,3 @@
-use astral_engine::AudioPlugin;
 use astral_plugin_host::{PluginFormat, Vst3Error, Vst3Plugin};
 use astral_vst_host::protocol::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -108,6 +107,7 @@ fn control(p: &mut Vst3Plugin, request: Request, attached: bool) -> Result<Paylo
             vendor: p.info().vendor.clone(),
             latency_samples: p.current_latency().map_err(plugin_error)?,
             param_count: p.parameters().len(),
+            has_sidechain: p.has_sidechain(),
         }),
         Request::ListParams => Ok(Payload::Params(
             p.parameters()

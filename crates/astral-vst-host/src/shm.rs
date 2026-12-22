@@ -9,7 +9,7 @@ use std::{
 };
 
 const MAGIC: u32 = u32::from_le_bytes(*b"AVST");
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const CAP: u32 = 256;
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -67,6 +67,7 @@ struct Header {
     max_channels: u32,
     max_block_size: u32,
     num_frames: AtomicU32,
+    sidechain_present: AtomicU32,
     request_seq: AtomicU64,
     completed_seq: AtomicU64,
     worker_state: AtomicU32,
@@ -164,7 +165,7 @@ impl View {
         if rate == 0 || !(1..=1 << 20).contains(&max) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let size = size_of::<Header>() + 4 * max as usize * size_of::<f32>();
+        let size = size_of::<Header>() + 6 * max as usize * size_of::<f32>();
         let name = wide(names[0])?;
         let ready = Event::new(names[1], create)?;
         let done = Event::new(names[2], create)?;
@@ -251,6 +252,24 @@ impl Worker {
         + Send
         + 'static,
     ) -> io::Result<Self> {
+        Self::attach_with_sidechain(request, rate, limit, move |left, right, _, edits| {
+            render(left, right, edits)
+        })
+    }
+
+    pub fn attach_with_sidechain(
+        request: &Request,
+        rate: u32,
+        limit: usize,
+        mut render: impl FnMut(
+            &mut [f32],
+            &mut [f32],
+            Option<(&[f32], &[f32])>,
+            &mut dyn Iterator<Item = ParamChange>,
+        ) -> Render
+        + Send
+        + 'static,
+    ) -> io::Result<Self> {
         let Request::AttachAudio {
             shm_name,
             work_ready_event,
@@ -301,7 +320,8 @@ impl Worker {
                         }
                         h.worker_state.store(State::Processing as u32, Release);
                         let n = (h.num_frames.load(Relaxed) as usize).min(view.stride);
-                        let (left, right) = unsafe {
+                        let sc_present = h.sidechain_present.load(Relaxed) != 0;
+                        let (left, right, sidechain) = unsafe {
                             let input = view.samples();
                             let output = input.add(2 * view.stride);
                             ptr::copy_nonoverlapping(input, output, n);
@@ -310,14 +330,22 @@ impl Worker {
                                 output.add(view.stride),
                                 n,
                             );
+                            let key = sc_present.then(|| {
+                                let sc = input.add(4 * view.stride);
+                                (
+                                    std::slice::from_raw_parts(sc, n),
+                                    std::slice::from_raw_parts(sc.add(view.stride), n),
+                                )
+                            });
                             (
                                 std::slice::from_raw_parts_mut(output, n),
                                 std::slice::from_raw_parts_mut(output.add(view.stride), n),
+                                key,
                             )
                         };
                         // Bound work even if edits arrive continuously.
                         let mut edits = std::iter::from_fn(|| h.edits.pop()).take(CAP as usize);
-                        let state = match render(left, right, &mut edits) {
+                        let state = match render(left, right, sidechain, &mut edits) {
                             Render::Failed => return State::Faulted,
                             Render::Busy => State::Bypassed,
                             Render::Processed => State::Ready,
@@ -418,7 +446,18 @@ impl AudioClient {
     pub fn process_block(
         &mut self,
         inputs: [&[f32]; 2],
+        outputs: [&mut [f32]; 2],
+        num_frames: usize,
+        timeout: Duration,
+    ) -> bool {
+        self.process_block_with_sidechain(inputs, outputs, None, num_frames, timeout)
+    }
+
+    pub fn process_block_with_sidechain(
+        &mut self,
+        inputs: [&[f32]; 2],
         mut outputs: [&mut [f32]; 2],
+        sidechain: Option<(&[f32], &[f32])>,
         num_frames: usize,
         timeout: Duration,
     ) -> bool {
@@ -426,7 +465,8 @@ impl AudioClient {
             && num_frames <= self.view.stride
             && inputs.iter().all(|s| s.len() >= num_frames)
             && outputs.iter().all(|s| s.len() >= num_frames)
-            && self.transfer(inputs, &mut outputs, num_frames, timeout)
+            && sidechain.is_none_or(|(l, r)| l.len() >= num_frames && r.len() >= num_frames)
+            && self.transfer(inputs, &mut outputs, sidechain, num_frames, timeout)
         {
             return true;
         }
@@ -441,6 +481,7 @@ impl AudioClient {
         &mut self,
         inputs: [&[f32]; 2],
         outputs: &mut [&mut [f32]; 2],
+        sidechain: Option<(&[f32], &[f32])>,
         n: usize,
         timeout: Duration,
     ) -> bool {
@@ -468,6 +509,15 @@ impl AudioClient {
             unsafe {
                 ptr::copy_nonoverlapping(src.as_ptr(), v.samples().add(i * v.stride), n);
             }
+        }
+        if let Some((sc_l, sc_r)) = sidechain {
+            unsafe {
+                ptr::copy_nonoverlapping(sc_l.as_ptr(), v.samples().add(4 * v.stride), n);
+                ptr::copy_nonoverlapping(sc_r.as_ptr(), v.samples().add(5 * v.stride), n);
+            }
+            h.sidechain_present.store(1, Relaxed);
+        } else {
+            h.sidechain_present.store(0, Relaxed);
         }
         let seq = previous.wrapping_add(1);
         h.num_frames.store(n as u32, Relaxed);
@@ -585,6 +635,55 @@ mod tests {
         drop(worker);
         Ok(())
     }
+    #[test]
+    fn sidechain_crosses_shm_and_none_stays_silent() -> io::Result<()> {
+        let (mut client, request) = AudioClient::create_polling(48000, 256)?;
+        let worker = Worker::attach_with_sidechain(&request, 48000, 256, |left, right, key, _| {
+            if let Some((kl, kr)) = key {
+                left.copy_from_slice(kl);
+                right.copy_from_slice(kr);
+            } else {
+                left.fill(0.);
+                right.fill(0.);
+            }
+            Render::Processed
+        })?;
+        let (mut l, mut r) = ([0.; 256], [0.; 256]);
+        let key_l: [f32; 256] = std::array::from_fn(|i| (i as f32 / 256.0) - 0.5);
+        let key_r: [f32; 256] = std::array::from_fn(|i| 0.5 - (i as f32 / 256.0));
+        assert!(client.process_block_with_sidechain(
+            [&[1.; 256], &[-1.; 256]],
+            [&mut l, &mut r],
+            Some((&key_l, &key_r)),
+            256,
+            Duration::from_millis(4),
+        ));
+        assert_eq!((l, r), (key_l, key_r));
+
+        // Unset key must clear sidechain_present so stale samples cannot leak.
+        assert!(client.process_block_with_sidechain(
+            [&[1.; 256], &[-1.; 256]],
+            [&mut l, &mut r],
+            None,
+            256,
+            Duration::from_millis(4),
+        ));
+        assert_eq!((l, r), ([0.; 256], [0.; 256]));
+
+        // Short sidechain slice bypasses dry immediately.
+        assert!(!client.process_block_with_sidechain(
+            [&[0.2; 256], &[-0.3; 256]],
+            [&mut l, &mut r],
+            Some((&[0.; 128], &[0.; 256])),
+            256,
+            Duration::from_millis(4),
+        ));
+        assert_eq!((l, r), ([0.2; 256], [-0.3; 256]));
+        assert_eq!(client.bypass_count(), 1);
+        drop(worker);
+        Ok(())
+    }
+
     #[test]
     fn stale_signal_bypasses() -> io::Result<()> {
         let (mut client, _) = AudioClient::create(48000, 256)?;

@@ -4,6 +4,9 @@ use astral_io::shm::v2::CABLE_COUNT;
 use astral_plugin_host::preset::{Role, SessionPreset};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSelection {
@@ -45,7 +48,10 @@ impl EndpointRouter for WindowsEndpointRouter {
     }
 
     fn find_pids_for_exe(&self, exe_path: &str) -> Vec<u32> {
-        astral_io::apps::find_app_session_pids_by_exe(exe_path).unwrap_or_default()
+        astral_io::apps::find_app_session_pids_by_exe(exe_path).unwrap_or_else(|err| {
+            eprintln!("[app-pool] Cannot find sessions for {exe_path:?}: {err}");
+            Vec::new()
+        })
     }
 }
 
@@ -104,12 +110,88 @@ fn reset_binding(binding: &AppBinding, router: &mut impl EndpointRouter) -> Resu
     Err(primary_err.unwrap_or_else(|| format!("Could not reset {}", binding.name)))
 }
 
+#[derive(Serialize, Deserialize)]
+struct ActiveRoute {
+    pid: u32,
+    exe_path: Option<String>,
+    cable_id: u8,
+}
+
+fn write_routes(path: &Path, routes: &[ActiveRoute]) -> io::Result<()> {
+    if routes.is_empty() {
+        return match fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(&serde_json::to_vec(routes)?)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)
+}
+
 #[derive(Default)]
 pub struct AppPool {
     bindings: HashMap<u32, AppBinding>,
+    journal: Option<PathBuf>,
 }
 
 impl AppPool {
+    pub fn recover(path: PathBuf, router: &mut impl EndpointRouter) -> Self {
+        let pool = Self {
+            journal: Some(path.clone()),
+            ..Self::default()
+        };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return pool,
+            Err(err) => {
+                eprintln!("[app-pool] Cannot read {}: {err}", path.display());
+                return pool;
+            }
+        };
+        match serde_json::from_slice::<Vec<ActiveRoute>>(&bytes) {
+            Ok(routes) => {
+                for route in routes {
+                    let binding = AppBinding {
+                        pid: route.pid,
+                        name: "previous app".into(),
+                        exe_path: route.exe_path,
+                        cable_id: route.cable_id,
+                    };
+                    if let Err(err) = reset_binding(&binding, router) {
+                        eprintln!("[app-pool] Recovery failed: {err}");
+                    }
+                }
+            }
+            Err(err) => eprintln!("[app-pool] Ignoring invalid {}: {err}", path.display()),
+        }
+        pool.update_journal(None);
+        pool
+    }
+
+    fn update_journal(&self, pending: Option<ActiveRoute>) {
+        let Some(path) = &self.journal else { return };
+        let routes: Vec<_> = self
+            .bindings
+            .values()
+            .map(|binding| ActiveRoute {
+                pid: binding.pid,
+                exe_path: binding.exe_path.clone(),
+                cable_id: binding.cable_id,
+            })
+            .chain(pending)
+            .collect();
+        if let Err(err) = write_routes(path, &routes) {
+            eprintln!("[app-pool] Cannot update {}: {err}", path.display());
+        }
+    }
+
     pub fn get(&self, channel_id: u32) -> Option<&AppBinding> {
         self.bindings.get(&channel_id)
     }
@@ -198,6 +280,12 @@ impl AppPool {
     ) -> Result<(AppBinding, Option<String>), String> {
         let prev = self.bindings.get(&channel_id).cloned();
 
+        // Keep both sides of a swap recoverable until the old endpoint is reset.
+        self.update_journal(Some(ActiveRoute {
+            pid: app.pid,
+            exe_path: app.exe_path.clone(),
+            cable_id,
+        }));
         let route_result = router.route_to_cable(app.pid, cable_id);
         eprintln!(
             "[app-pool] set name={:?} pid={} exe={:?} cable=C{} -> {route_result:?}",
@@ -206,7 +294,10 @@ impl AppPool {
             app.exe_path,
             cable_id + 1
         );
-        route_result.map_err(|e| format!("Failed to route {}: {e}", app.name))?;
+        if let Err(err) = route_result {
+            self.update_journal(None);
+            return Err(format!("Failed to route {}: {err}", app.name));
+        }
 
         let device = Device {
             virtual_cable_id: Some(cable_id),
@@ -221,6 +312,7 @@ impl AppPool {
             if let Some(old) = &prev {
                 let _ = router.route_to_cable(old.pid, old.cable_id);
             }
+            self.update_journal(None);
             return Err(err);
         }
 
@@ -238,7 +330,9 @@ impl AppPool {
             exe_path: app.exe_path,
             cable_id,
         };
-        self.bindings.insert(channel_id, binding.clone());
+        if self.bindings.insert(channel_id, binding.clone()).is_some() {
+            self.update_journal(None);
+        }
         Ok((binding, warning))
     }
 
@@ -250,7 +344,9 @@ impl AppPool {
         let Some(binding) = self.bindings.remove(&channel_id) else {
             return Ok(None);
         };
-        reset_binding(&binding, router)?;
+        let result = reset_binding(&binding, router);
+        self.update_journal(None);
+        result?;
         Ok(Some(binding))
     }
 
@@ -264,6 +360,7 @@ impl AppPool {
             }
             ids.push(cid);
         }
+        self.update_journal(None);
         ids
     }
 }
@@ -313,6 +410,69 @@ mod tests {
             name: name.into(),
             exe_path: Some(format!(r"C:\Apps\{name}.exe")),
         }
+    }
+
+    fn journal_path(case: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("astral-routes-{}-{case}.json", std::process::id()))
+    }
+
+    #[test]
+    fn journal_tracks_assign_swap_rollback_and_release() -> Result<(), String> {
+        let path = journal_path("updates");
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        let mut router = MockRouter::default();
+        let mut pool = AppPool::recover(path.clone(), &mut router);
+        pool.assign_on_cable(1, app(10, "A"), 2, &mut router, |_| Ok(()))?;
+        let first = serde_json::json!([{"pid":10, "exe_path":r"C:\Apps\A.exe", "cable_id":2}]);
+        assert_eq!(read(), first);
+        assert!(
+            pool.assign_on_cable(1, app(20, "B"), 2, &mut router, |_| {
+                assert_eq!(read().as_array().unwrap().len(), 2);
+                Err("bind failed".into())
+            })
+            .is_err()
+        );
+        assert_eq!(read(), first);
+        pool.assign_on_cable(1, app(20, "B"), 2, &mut router, |_| Ok(()))?;
+        let swapped = serde_json::json!([{"pid":20, "exe_path":r"C:\Apps\B.exe", "cable_id":2}]);
+        assert_eq!(read(), swapped);
+        pool.assign_on_cable(2, app(30, "C"), 3, &mut router, |_| Ok(()))?;
+        pool.release(2, &mut router)?;
+        assert_eq!(read(), swapped);
+        pool.release_all(&mut router);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_continues_after_errors_and_never_restores_routes() -> io::Result<()> {
+        let path = journal_path("recover");
+        fs::write(
+            &path,
+            r#"[{"pid":10,"exe_path":null,"cable_id":1},
+            {"pid":20,"exe_path":"B.exe","cable_id":2}]"#,
+        )?;
+        let mut router = MockRouter::default();
+        router.fail_reset_pids.insert(10);
+        router.exe_pids.insert("B.exe".into(), vec![20, 21, 22]);
+        let pool = AppPool::recover(path.clone(), &mut router);
+        assert_eq!(router.resets, [20, 21, 22]);
+        assert!(router.routes.is_empty());
+        assert!(pool.is_empty());
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_journal_is_discarded_without_resets() -> io::Result<()> {
+        let path = journal_path("corrupt");
+        fs::write(&path, b"[{")?;
+        let mut router = MockRouter::default();
+        assert!(AppPool::recover(path.clone(), &mut router).is_empty());
+        assert!(router.resets.is_empty());
+        assert!(!path.exists());
+        Ok(())
     }
 
     fn manual(cable_id: u8) -> Device {

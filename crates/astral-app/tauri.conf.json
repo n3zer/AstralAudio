@@ -1,5 +1,6 @@
 {
   "productName": "AstralAudio",
+  "version": "0.2.6",
   "identifier": "audio.astral.mixer",
   "build": {
     "frontendDist": "ui/dist",
