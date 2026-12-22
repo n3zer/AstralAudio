@@ -1,6 +1,9 @@
 use crate::chain::{Editor, instantiate};
 use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
-use astral_io::live::{CableRoutes, InputSource, LiveError, LiveStream, OutputSource};
+use astral_io::{
+    AudioBackend,
+    live::{CableRoutes, InputSource, LiveError, LiveStream, OutputSource},
+};
 use astral_plugin_host::{PluginInfo, preset::*};
 use std::{
     collections::{HashMap, HashSet},
@@ -295,6 +298,8 @@ pub struct Audio {
     reroute_pending: bool,
     pub sidechains: HashMap<(u32, usize), u32>,
     pub sandbox_vst3: bool,
+    pub audio_backend: AudioBackend,
+    pub asio_device: Option<String>,
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
     pub missing: HashMap<(u32, usize), String>,
@@ -316,6 +321,8 @@ impl Default for Audio {
             sidechains: HashMap::new(),
             recovery: Default::default(),
             sandbox_vst3: false,
+            audio_backend: AudioBackend::Wasapi,
+            asio_device: None,
             devices: HashMap::new(),
             live: None,
             missing: HashMap::new(),
@@ -541,8 +548,11 @@ impl Audio {
                 .collect();
         let mut live_routes = routes;
         append_monitor_routes(&mut live_routes, output_count);
-        let stream = LiveStream::start_with_cables(
+        let asio_device = self.asio_device.clone();
+        let stream = LiveStream::start_with_backend(
             BLOCK,
+            self.audio_backend,
+            asio_device.as_deref(),
             input_sources,
             group_sources,
             output_sources,

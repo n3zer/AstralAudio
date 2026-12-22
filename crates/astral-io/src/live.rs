@@ -1,7 +1,10 @@
 //! Default-device monitoring. Capture and playback may use independent clocks.
+#[cfg(feature = "asio")]
+mod asio;
 mod cables;
 pub use cables::{CableError, CableRoutes, cable_status};
 mod diagnostics;
+use crate::AudioBackend;
 use astral_engine::{
     ChainError, FxChain, FxSlot,
     mixer::{MixerControl, MixerGraph, Route, RoutingError},
@@ -41,6 +44,12 @@ pub enum LiveError {
     Build(#[from] cpal::BuildStreamError),
     #[error(transparent)]
     Play(#[from] cpal::PlayStreamError),
+    #[error("ASIO support is not enabled in this build (rebuild with --features asio)")]
+    AsioUnsupported,
+    #[error("ASIO driver not found: {0}")]
+    AsioDriverNotFound(String),
+    #[error("ASIO backend error: {0}")]
+    Asio(String),
     #[error("failed to start fallback audio clock: {0}")]
     Clock(#[from] std::io::Error),
     #[error(transparent)]
@@ -616,6 +625,10 @@ enum OutputDriver {
 }
 
 pub struct LiveStream {
+    pub backend: AudioBackend,
+    pub asio_device: Option<String>,
+    #[cfg(feature = "asio")]
+    asio_watch: Option<asio::AsioWatch>,
     cables: cables::PoolControl,
     output: OutputDriver,
     inputs: Vec<cpal::Stream>,
@@ -721,6 +734,51 @@ impl LiveStream {
             CableRoutes::default(),
             build,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_backend(
+        preferred: u32,
+        backend: AudioBackend,
+        asio_device: Option<&str>,
+        sources: Vec<InputSource>,
+        group_sources: Vec<InputSource>,
+        output_sources: Vec<OutputSource>,
+        routes: CableRoutes,
+        build: impl FnMut(u32, usize) -> Result<(MixerControl, MixerGraph), LiveError>,
+    ) -> Result<Self, LiveError> {
+        if !(1..=65536).contains(&preferred) {
+            return Err(LiveError::Buffer);
+        }
+        match backend {
+            AudioBackend::Wasapi => Self::start_with_cables(
+                preferred,
+                sources,
+                group_sources,
+                output_sources,
+                routes,
+                build,
+            ),
+            AudioBackend::Asio => {
+                #[cfg(feature = "asio")]
+                {
+                    asio::start(
+                        preferred,
+                        asio_device,
+                        sources,
+                        group_sources,
+                        output_sources,
+                        routes,
+                        build,
+                    )
+                }
+                #[cfg(not(feature = "asio"))]
+                {
+                    let _ = asio_device;
+                    Err(LiveError::AsioUnsupported)
+                }
+            }
+        }
     }
 
     pub fn start_with_cables(
@@ -1064,6 +1122,10 @@ impl LiveStream {
                 )?)
             };
             Ok(Self {
+                backend: AudioBackend::Wasapi,
+                asio_device: None,
+                #[cfg(feature = "asio")]
+                asio_watch: None,
                 cables,
                 inputs: input_streams,
                 output: output_driver,
@@ -1124,6 +1186,15 @@ impl LiveStream {
         }
         self.missing_outputs.extend_from_slice(&failed);
         failed
+    }
+
+    /// Poll whether the active backend requires a full stream restart (e.g. ASIO rate/buffer change).
+    pub fn take_restart_needed(&mut self) -> Option<String> {
+        #[cfg(feature = "asio")]
+        if let Some(ref watch) = self.asio_watch {
+            return watch.poll_restart();
+        }
+        None
     }
 
     pub fn diagnostics(&mut self) -> Result<Diagnostics, cpal::StreamError> {

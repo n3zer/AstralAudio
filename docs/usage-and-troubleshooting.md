@@ -87,6 +87,16 @@ Windows `SetPersistedDefaultAudioEndpoint` updates the persisted default endpoin
 Transient per-app endpoint overrides are reset on clean exit (`Quit` in the tray menu or normal app shutdown), channel release, hot-swap, or session/scene load. In addition, `AppPool` keeps an atomic transient journal at `%APPDATA%\AstralAudio\active_app_routes.json` (`[{ pid, exe_path, cable_id }]`).
 - **Fix**: Relaunch `astral-app` (after acquiring `Local\AstralAudio_SingleInstance`, `AppPool::recover()` automatically resets recorded PIDs and matching live `exe_path` sessions and clears the journal), or switch the affected app back to **Default** in **Windows Settings → System → Sound → Volume mixer**.
 
+### Switching Between `WASAPI` and `ASIO` (**Settings → Audio**)
+
+- **When to use `WASAPI` (default)**: Best for general desktop routing, multiple independent Windows playback/capture devices, hot-plugging USB headsets (`IMMNotificationClient` auto-rebind), and default builds without the Steinberg ASIO SDK.
+- **When to use `ASIO`** (requires `--features astral-app/asio` build): Best for external audio interfaces where you want single-clock duplex I/O directly through the interface driver. `DefaultDeviceWatcher` auto-rebind is paused while `ASIO` is active, and non-48 kHz driver rates are resampled automatically for 48 kHz virtual cables.
+- **Controls**:
+  - **Backend (`WASAPI / ASIO`)**: Disabled with a tooltip when built without ASIO support or when no ASIO drivers are installed.
+  - **ASIO driver selector & Refresh button**: Re-runs `list_asio_drivers` live without restarting `astral-app`, keeping your saved driver selected if it appears. Switching back to `WASAPI` preserves `asio_device` in `app_state.json`.
+  - **Get ASIO driver**: Opens `https://github.com/dechamps/FlexASIO/releases` in your default browser; owners of external audio interfaces should prefer their manufacturer's native ASIO driver.
+- **Automatic fallback**: If switching to `ASIO` (or launching with saved `ASIO`) fails because the feature is disabled, the driver is missing, or the interface is busy, `astral-app` reverts to `WASAPI`, persists `app_state.json`, and reports the error clearly in the UI.
+
 ### Windows Default Device Changes Do Not Rebind (or Rebind Is Deferred)
 
 `astral-app` watches `eConsole` render/capture default-device changes via `IMMNotificationClient` (`crates/astral-io/src/default_watch.rs`), debounces bursts for `350 ms`, and automatically restarts affected `OutputSource::Default` / non-cable-overridden `InputSource::Default` streams (including across 44.1 / 48 / 96 kHz sample-rate transitions) while preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables.

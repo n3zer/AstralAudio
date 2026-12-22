@@ -177,7 +177,13 @@ Endpoints are formatted as `\\?\SWD#MMDEVAPI#<mmdev_id>#{e6327cad-dcec-4949-ae8a
 
 - **COM watcher thread (`DefaultDeviceWatcher`)**: Spawns a dedicated `"default-device-watch"` MTA thread that creates `IMMDeviceEnumerator`, registers a `#[repr(C)]` `IMMNotificationClient` (IID `{7991EEC9-7E89-4D85-8390-6C703CEC60C0}`), and unregisters/releases cleanly on `Drop`.
 - **Real-time safe callback**: `OnDefaultDeviceChanged` filters to `eConsole` render/capture only (`classify_default_change`), performs zero heap allocations, mutexes, or stream restarts, sets an `AtomicU8` bit with `Ordering::Release`, and calls `Thread::unpark()` to wake the `mixer-control` thread.
-- **Debounced hot-rebind (`mixer.rs`, `console.rs`)**: `DefaultChangeDebouncer` merges rapid bursts with a `350 ms` window. When ready and the engine is running, `default_device_rebind_needed()` checks whether any active channel uses `OutputSource::Default` or non-cable-overridden `InputSource::Default`. If so (and no in-process editor is open—otherwise deferred until close), `service()` calls `audio.stop()` + `audio.start(&mut session)` (preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables) and emits `"changed"` with a brief status message.
+- **Switchable audio backend ([crates/astral-io/src/backend.rs](../crates/astral-io/src/backend.rs), [crates/astral-io/src/live/asio.rs](../crates/astral-io/src/live/asio.rs))**:
+  - `AudioBackend` (`Wasapi` default | `Asio`, lowercase serde), `asio_supported()`, `should_rebind_on_default_change()`, and `list_asio_drivers()` live in `backend.rs`.
+  - Default builds omit `asio` so no Steinberg ASIO SDK is required (`list_asio_drivers()` returns empty and `LiveStream::start_with_backend` returns `LiveError::AsioUnsupported`).
+  - Under `#[cfg(feature = "asio")]`, `live/asio.rs` uses `cpal`'s `asio` host for single-clock duplex I/O (`F32`, `I32`, and `I16` with preallocated scratch buffers; zero allocations/locks/OS calls in callbacks). Non-48 kHz driver rates are bridged via `StereoResampler` on input (`CaptureSlot`) and output (`AsioOutput` pulling `block`-sized mixer frames) so virtual cables stay fixed at 48 kHz stereo internally.
+  - Because `cpal 0.16.0`'s ASIO host ignores `_error_callback`, `AsioWatch::poll_restart()` polls `default_output_config()` on the control thread (`LiveStream::take_restart_needed()`) to trigger a clean restart on driver sample-rate/buffer-range changes or resets.
+  - `app_state.json` persists `audio_backend` and `asio_device`, preserving the last selected `asio_device` when temporarily switching to `WASAPI` (falling back cleanly to `WASAPI` with an error message if opening `ASIO` fails).
+- **Debounced hot-rebind (`mixer.rs`, `console.rs`)**: `DefaultChangeDebouncer` merges rapid bursts with a `350 ms` window. Auto-rebind is suppressed while `audio_backend` is `Asio` (`!should_rebind_on_default_change(...)` clears pending notifications). Under `Wasapi`, when ready and the engine is running, `default_device_rebind_needed()` checks whether any active channel uses `OutputSource::Default` or non-cable-overridden `InputSource::Default`. If so (and no in-process editor is open—otherwise deferred until close), `service()` calls `audio.stop()` + `audio.start(&mut session)` (preserving `Monitor`, `follow_monitor`, FX chains, sidechains, and virtual cables) and emits `"changed"` with a brief status message.
 
 ## VST3 and CLAP Plugin Hosting
 
@@ -244,7 +250,7 @@ When **Settings → Sandbox VST3 (experimental)** (`app_state.json`: `sandbox_vs
   - `latency` (`LatencyInfo | null`): Sent only when `LatencyInfo` changes.
 - **Tauri commands registered in `mixer.rs`**:
   - State & settings: `get_state_snapshot`, `get_autostart`, `set_autostart`, `cable_status`, `change`, `choose`
-  - Devices & apps: `list_app_audio_sessions`, `list_input_devices`, `set_channel_input`, `list_output_devices`, `set_channel_output`
+  - Devices & apps: `list_app_audio_sessions`, `list_input_devices`, `set_channel_input`, `list_asio_drivers`, `open_asio_download_page`, `list_output_devices`, `set_channel_output`
   - Strip & insert editing: `set_channel_color`, `set_channel_fx_bypass`, `set_channel_mode`, `duplicate_insert`, `copy_insert`, `paste_insert`, `duplicate_fx_chain`, `edit`
   - Scenes: `list_scenes`, `save_scene`, `create_empty_scene`, `load_scene`, `delete_scene`
   - Bindings & MIDI: `list_bindings`, `set_binding`, `remove_binding`, `clear_all_bindings`, `list_midi_inputs`, `set_midi_input`, `start_binding_learn`, `cancel_binding_learn`

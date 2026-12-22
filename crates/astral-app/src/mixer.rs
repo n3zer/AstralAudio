@@ -1,4 +1,5 @@
 use crate::{app_pool::*, autostart, bindings::*, console::*, scenes};
+use astral_io::AudioBackend;
 use astral_plugin_host::{
     PluginInfo,
     preset::*,
@@ -34,6 +35,10 @@ struct AppState {
     monitor_enabled: bool,
     #[serde(default = "default_true")]
     start_engine_on_launch: bool,
+    #[serde(default)]
+    audio_backend: AudioBackend,
+    #[serde(default)]
+    asio_device: Option<String>,
 }
 
 impl Default for AppState {
@@ -42,6 +47,8 @@ impl Default for AppState {
             sandbox_vst3: false,
             monitor_enabled: true,
             start_engine_on_launch: true,
+            audio_backend: AudioBackend::Wasapi,
+            asio_device: None,
         }
     }
 }
@@ -108,6 +115,10 @@ enum Action {
     File(PathBuf, Option<usize>),
     Monitor,
     Engine(bool),
+    AudioBackend {
+        backend: AudioBackend,
+        asio_device: Option<String>,
+    },
     SandboxVst3(bool),
     StartEngineOnLaunch(bool),
     AddInput,
@@ -504,6 +515,9 @@ impl Console {
             "monitor_enabled": self.app_state.monitor_enabled,
             "sandbox_vst3": self.app_state.sandbox_vst3,
             "start_engine_on_launch": self.app_state.start_engine_on_launch,
+            "audio_backend": self.app_state.audio_backend,
+            "asio_device": self.app_state.asio_device,
+            "asio_supported": astral_io::asio_supported(),
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
             "safety_limiter": self.settings.safety_limiter,
@@ -539,6 +553,7 @@ impl Console {
                         | Action::Scan(_)
                         | Action::Save(..)
                         | Action::Engine(false)
+                        | Action::AudioBackend { .. }
                 )
             {
                 return Err("Close the plugin editor to finish applying its state first".into());
@@ -607,6 +622,7 @@ impl Console {
             action,
             Action::Monitor
                 | Action::Engine(_)
+                | Action::AudioBackend { .. }
                 | Action::ReloadInsert(..)
                 | Action::SandboxVst3(_)
                 | Action::StartEngineOnLaunch(_)
@@ -892,6 +908,66 @@ impl Console {
             }
             Action::StartEngineOnLaunch(enabled) => {
                 self.app_state.start_engine_on_launch = enabled;
+                self.persist_app_state();
+            }
+            Action::AudioBackend {
+                backend,
+                asio_device,
+            } => {
+                let was_running = self.audio.live.is_some();
+                let prev_backend = self.app_state.audio_backend;
+                let prev_device = self.app_state.asio_device.clone();
+                let normalized = asio_device
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| prev_device.clone());
+                if backend == AudioBackend::Asio && !astral_io::asio_supported() {
+                    self.app_state.audio_backend = AudioBackend::Wasapi;
+                    self.audio.audio_backend = AudioBackend::Wasapi;
+                    self.persist_app_state();
+                    return Err(
+                        "ASIO support is not enabled in this build (rebuild with --features asio)"
+                            .into(),
+                    );
+                }
+                self.app_state.audio_backend = backend;
+                self.app_state.asio_device = normalized.clone();
+                self.audio.audio_backend = backend;
+                self.audio.asio_device = normalized;
+                if was_running {
+                    self.audio.stop()?;
+                    if let Err(err) = self.audio.start(s) {
+                        let err_msg = err.to_string();
+                        if backend == AudioBackend::Asio {
+                            self.app_state.audio_backend = AudioBackend::Wasapi;
+                            self.app_state.asio_device = if prev_backend == AudioBackend::Wasapi {
+                                prev_device.clone()
+                            } else {
+                                None
+                            };
+                            self.audio.audio_backend = AudioBackend::Wasapi;
+                            self.audio.asio_device = self.app_state.asio_device.clone();
+                            let fallback = self.audio.start(s);
+                            self.persist_app_state();
+                            return match fallback {
+                                Ok(()) => {
+                                    self.engine_error = None;
+                                    Err(format!("ASIO failed ({err_msg}); fell back to WASAPI")
+                                        .into())
+                                }
+                                Err(fallback_err) => {
+                                    self.engine_error = Some(fallback_err.to_string());
+                                    Err(format!(
+                                        "ASIO failed ({err_msg}); WASAPI fallback also failed: {fallback_err}"
+                                    )
+                                    .into())
+                                }
+                            };
+                        }
+                        self.engine_error = Some(err_msg);
+                        return Err(err);
+                    }
+                    self.engine_error = None;
+                }
                 self.persist_app_state();
             }
             Action::Engine(enabled) => {
@@ -1550,6 +1626,31 @@ fn set_channel_input(app: AppHandle, i: usize, device_id: Option<String>) -> Rep
     }
     result
 }
+const ASIO_DOWNLOAD_URL: &str = "https://github.com/dechamps/FlexASIO/releases";
+
+#[tauri::command]
+fn list_asio_drivers() -> Vec<String> {
+    astral_io::list_asio_drivers()
+}
+#[tauri::command]
+fn open_asio_download_page() -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", ASIO_DOWNLOAD_URL])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ASIO_DOWNLOAD_URL;
+        Err("Opening external URLs is only implemented on Windows".into())
+    }
+}
 #[tauri::command]
 fn list_output_devices() -> std::result::Result<Vec<Value>, String> {
     let devices = astral_io::output_devices().map_err(|e| e.to_string())?;
@@ -1800,7 +1901,9 @@ fn service(app: AppHandle) {
         if changed && let Some(w) = app.get_webview_window("mixer") {
             let _ = w.emit("changed", console.audio.take_editor_error());
         }
-        if console.audio.live.is_none() {
+        if console.audio.live.is_none()
+            || !astral_io::should_rebind_on_default_change(console.audio.audio_backend)
+        {
             default_debouncer.clear();
             deferred_default = DefaultChange::NONE;
         } else {
@@ -1837,6 +1940,34 @@ fn service(app: AppHandle) {
                         let _ = w.emit("changed", Some(notice));
                     }
                 }
+            }
+        }
+        if console.audio.live.is_some()
+            && console.editing.is_none()
+            && let Some(reason) = console
+                .audio
+                .live
+                .as_mut()
+                .and_then(|l| l.take_restart_needed())
+        {
+            let rebind_result = console
+                .audio
+                .stop()
+                .and_then(|()| console.audio.start(&mut console.session));
+            let notice = match rebind_result {
+                Ok(()) => {
+                    console.engine_error = None;
+                    format!("{reason}; audio restarted")
+                }
+                Err(err) => {
+                    let msg = format!("{reason}; restart failed: {err}");
+                    console.engine_error = Some(err.to_string());
+                    eprintln!("[audio-backend] {msg}");
+                    msg
+                }
+            };
+            if let Some(w) = app.get_webview_window("mixer") {
+                let _ = w.emit("changed", Some(notice));
             }
         }
         let save = c.take_autosave(false);
@@ -1961,13 +2092,31 @@ pub fn run(start_minimized: bool) -> Result {
         eprintln!("Bindings migration save failed ({}): {err}", path.display());
     }
     let initial_bindings = bindings.bindings.clone();
+    let mut app_state = app_state;
     audio.sandbox_vst3 = app_state.sandbox_vst3;
+    audio.audio_backend = app_state.audio_backend;
+    audio.asio_device = app_state.asio_device.clone();
     audio.safety_limiter = settings.safety_limiter;
     audio.set_monitor_enabled(app_state.monitor_enabled);
     // Start routing and virtual cables automatically regardless of Monitor state.
     let engine_error = if app_state.start_engine_on_launch {
         match audio.start(&mut session) {
             Ok(()) => None,
+            Err(err) if app_state.audio_backend == AudioBackend::Asio => {
+                eprintln!("ASIO engine failed to start ({err}); falling back to WASAPI");
+                app_state.audio_backend = AudioBackend::Wasapi;
+                audio.audio_backend = AudioBackend::Wasapi;
+                if let Some(path) = &app_state_path {
+                    let _ = app_state.save(path);
+                }
+                match audio.start(&mut session) {
+                    Ok(()) => None,
+                    Err(fallback_err) => {
+                        eprintln!("Audio engine failed to start: {fallback_err}");
+                        Some(fallback_err.to_string())
+                    }
+                }
+            }
             Err(err) => {
                 eprintln!("Audio engine failed to start: {err}");
                 Some(err.to_string())
@@ -2017,6 +2166,8 @@ pub fn run(start_minimized: bool) -> Result {
             list_app_audio_sessions,
             list_input_devices,
             set_channel_input,
+            list_asio_drivers,
+            open_asio_download_page,
             list_output_devices,
             set_channel_output,
             set_channel_color,
@@ -3458,6 +3609,8 @@ mod tests {
                 sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: true,
+                audio_backend: AudioBackend::Wasapi,
+                asio_device: None,
             }
         );
 
@@ -3470,6 +3623,8 @@ mod tests {
                 sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: false,
+                audio_backend: AudioBackend::Wasapi,
+                asio_device: None,
             }
         );
 
@@ -3483,6 +3638,8 @@ mod tests {
                 sandbox_vst3: false,
                 monitor_enabled: false,
                 start_engine_on_launch: true,
+                audio_backend: AudioBackend::Wasapi,
+                asio_device: None,
             }
         );
 
@@ -3492,6 +3649,85 @@ mod tests {
         assert!(c.engine_error.is_none());
         assert_eq!(c.snapshot()["engine_error"], Value::Null);
 
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn audio_backend_persists_defaults_and_suppresses_default_watch_in_asio() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-backend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("app_state.json");
+
+        // Legacy app_state.json without backend keys defaults cleanly to WASAPI.
+        std::fs::write(&path, r#"{"monitor_enabled":true}"#)?;
+        let mut c = offline();
+        c.app_state_path = Some(path.clone());
+        c.app_state = AppState::load(&path);
+        assert_eq!(c.app_state.audio_backend, AudioBackend::Wasapi);
+        assert_eq!(c.app_state.asio_device, None);
+        assert_eq!(c.snapshot()["audio_backend"], "wasapi");
+        assert_eq!(c.snapshot()["asio_supported"], astral_io::asio_supported());
+
+        // Switching to ASIO when compiled without `--features asio` errors and keeps WASAPI.
+        if !astral_io::asio_supported() {
+            let err = c
+                .apply(serde_json::from_str(
+                    r#"{"AudioBackend":{"backend":"asio","asio_device":"Test ASIO"}}"#,
+                )?)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("ASIO support is not enabled"));
+            assert_eq!(c.app_state.audio_backend, AudioBackend::Wasapi);
+            assert_eq!(AppState::load(&path).audio_backend, AudioBackend::Wasapi);
+        }
+
+        // Default-device auto-rebind is suppressed while ASIO is active.
+        assert!(astral_io::should_rebind_on_default_change(
+            AudioBackend::Wasapi
+        ));
+        assert!(!astral_io::should_rebind_on_default_change(
+            AudioBackend::Asio
+        ));
+
+        // Switching ASIO (driver A) -> WASAPI (with None) -> ASIO preserves driver A.
+        let seeded = AppState {
+            audio_backend: AudioBackend::Asio,
+            asio_device: Some("driver A".into()),
+            ..AppState::default()
+        };
+        seeded.save(&path)?;
+        c.app_state = AppState::load(&path);
+        c.audio.audio_backend = c.app_state.audio_backend;
+        c.audio.asio_device = c.app_state.asio_device.clone();
+
+        c.apply(Action::AudioBackend {
+            backend: AudioBackend::Wasapi,
+            asio_device: None,
+        })?;
+        assert!(c.dirty_since.is_none());
+        let on_wasapi = AppState::load(&path);
+        assert_eq!(on_wasapi.audio_backend, AudioBackend::Wasapi);
+        assert_eq!(on_wasapi.asio_device.as_deref(), Some("driver A"));
+
+        let back = c.apply(Action::AudioBackend {
+            backend: AudioBackend::Asio,
+            asio_device: None,
+        });
+        let after_back = AppState::load(&path);
+        assert_eq!(after_back.asio_device.as_deref(), Some("driver A"));
+        if astral_io::asio_supported() {
+            assert!(back.is_ok());
+            assert_eq!(after_back.audio_backend, AudioBackend::Asio);
+        } else {
+            assert!(
+                back.unwrap_err()
+                    .to_string()
+                    .contains("ASIO support is not enabled")
+            );
+            assert_eq!(after_back.audio_backend, AudioBackend::Wasapi);
+        }
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

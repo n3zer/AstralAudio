@@ -53,6 +53,25 @@ Repeat `npm --prefix crates/astral-app/ui run build` after any change under `cra
 
 The release binaries are emitted at `target\release\astral-app.exe` and `target\release\astral-vst-host.exe`. **Keep both executables in the same directory** when enabling **Settings → Sandbox VST3 (experimental)**; `astral-app.exe` resolves the worker via `current_exe().with_file_name("astral-vst-host.exe")`.
 
+### Optional ASIO Support (`--features astral-app/asio`)
+
+Default builds are `WASAPI`-only and require no Steinberg ASIO SDK. To compile with optional ASIO host support, download and extract the Steinberg ASIO SDK **strictly outside the repository** (e.g., `D:\SDKs\asiosdk`; never copy SDK headers into the repo to keep `GPL-3.0-or-later` cleanliness).
+
+For `asio-sys 0.2.6` + ASIO SDK `2.3.5` + Clang 18 against MSVC 14.44 headers, set these environment variables in your PowerShell session before building:
+
+```powershell
+$env:CPAL_ASIO_DIR = 'D:\SDKs\asiosdk'
+$env:CXXFLAGS = '/ID:\SDKs\asiosdk'
+$env:BINDGEN_EXTRA_CLANG_ARGS = '-ID:/SDKs/asiosdk -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
+
+cargo build --release -p astral-app -p astral-vst-host --features astral-app/asio
+```
+
+Notes:
+- `CXXFLAGS` adds the SDK root so ASIO SDK `2.3.5`'s `host\asiodrivers.h` resolves `'host/pc/asiolist.h'`.
+- `BINDGEN_EXTRA_CLANG_ARGS` uses forward slashes (avoiding `shlex` backslash stripping in `bindgen`) and bypasses MSVC `14.44`'s `STL1000` check when `LIBCLANG_PATH` points to Clang 18.
+- You can also run `cargo clippy --workspace --all-targets --features astral-app/asio -- -D warnings` with the same environment variables.
+
 ---
 
 ## Running Checks and Tests
@@ -66,7 +85,7 @@ cargo test --workspace
 ```
 
 Current verified suite counts (Windows 11 x64):
-- Rust workspace: **148 passed, 8 ignored** (`astral-app`: 50 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 29 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+- Rust workspace: **151 passed, 8 ignored** (`astral-app`: 51 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 31 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests

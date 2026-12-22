@@ -5,8 +5,13 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = []
+asio = ["cpal/asio"]
+
 [dependencies]
 cpal = "0.16"
+serde = { version = "1", features = ["derive"] }
 thiserror.workspace = true
 astral-engine.workspace = true
 rtrb = "0.3"
@@ -22,3 +27,6 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
 ] }
+
+[dev-dependencies]
+serde_json = "1"

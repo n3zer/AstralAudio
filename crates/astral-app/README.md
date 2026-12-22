@@ -103,3 +103,12 @@ render audio. Disabling it restores the hardware source. Groups and outputs send
 post-fader audio to capture alongside normal routing. Each cable accepts one input
 and one capture owner. Use mixer sends for fan-out or summing. Settings shows live
 driver counters. Renaming an alias leaves Windows endpoint names unchanged.
+
+### Optional ASIO Backend
+
+Default builds use `WASAPI`. Build with `--features astral-app/asio` (after
+setting `CPAL_ASIO_DIR` to an external Steinberg ASIO SDK — see
+[docs/build-and-install.md](../../docs/build-and-install.md)) to enable the
+**Settings → Audio** `WASAPI / ASIO` toggle, driver selector, refresh button
+(`list_asio_drivers`), and external download link button
+(`open_asio_download_page`).

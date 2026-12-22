@@ -1,6 +1,11 @@
 pub mod apps;
+mod backend;
 pub mod default_watch;
 pub mod shm;
+
+pub use backend::{
+    AudioBackend, asio_supported, list_asio_drivers, should_rebind_on_default_change,
+};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use std::ops::RangeInclusive;

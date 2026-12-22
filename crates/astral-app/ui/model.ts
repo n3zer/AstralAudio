@@ -123,6 +123,7 @@ export interface LatencyInfo {
   pdc_latency_ms: number;
   total_latency_ms: number;
 }
+export type AudioBackend = "wasapi" | "asio";
 export interface Snapshot {
   channels: Channel[];
   plugins: { name: string; format: string; vendor: string }[];
@@ -134,6 +135,9 @@ export interface Snapshot {
   monitor_enabled: boolean;
   sandbox_vst3: boolean;
   start_engine_on_launch: boolean;
+  audio_backend: AudioBackend;
+  asio_device: string | null;
+  asio_supported: boolean;
   latency: LatencyInfo | null;
   start_with_windows: boolean;
   safety_limiter: boolean;
@@ -149,6 +153,7 @@ export type Drag =
 type Action =
   | "Monitor"
   | { Engine: boolean }
+  | { AudioBackend: { backend: AudioBackend; asio_device: string | null } }
   | { SandboxVst3: boolean }
   | { StartEngineOnLaunch: boolean }
   | "AddInput"
@@ -232,6 +237,12 @@ export function getAutostart() {
 }
 export function listInputDevices() {
   return invoke<InputDeviceInfo[]>("list_input_devices");
+}
+export function listAsioDrivers() {
+  return invoke<string[]>("list_asio_drivers");
+}
+export function openAsioDownloadPage() {
+  return invoke<void>("open_asio_download_page");
 }
 export async function duplicateFxChain(srcIdx: number, dstIdx: number) {
   if (srcIdx === dstIdx) return;

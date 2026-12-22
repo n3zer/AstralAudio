@@ -11,7 +11,7 @@ Base config directory (`Settings::config_dir()` in [crates/astral-plugin-host/sr
 
 | File / Directory | Purpose | Written by | Missing / corrupt fallback |
 | --- | --- | --- | --- |
-| `app_state.json` | Global runtime preferences (`sandbox_vst3`, `monitor_enabled`, `start_engine_on_launch`) | `AppState::save` (atomic) | Falls back to defaults (`false`, `true`, `true`) on missing, corrupt, or unreadable file. Missing `sandbox_vst3` defaults to `false`; missing monitor/launch flags default to `true`. |
+| `app_state.json` | Global runtime preferences (`sandbox_vst3`, `monitor_enabled`, `start_engine_on_launch`, `audio_backend`, `asio_device`) | `AppState::save` (atomic) | Falls back to defaults (`false`, `true`, `true`, `"wasapi"`, `null`) on missing, corrupt, or unreadable file. Missing optional fields default independently. |
 | `settings.json` | Plugin search paths, safety limiter, active scene, autostart mirror | `Settings::save` (atomic temp-file + `sync_all` + rename) | Missing → `Settings::default()`. Missing `plugin_search_paths` defaults to `[]`. Corrupt/invalid JSON logs a warning to `stderr` and falls back to `Settings::default()`. |
 | `last_session.json` | Auto-saved mixer session (debounced `600 ms`, flushed on exit/scene load/editor close) | `write_atomic` via `encode_session_without_auto_cables` | Missing or corrupt/invalid → falls back to `initial()` default session (`Input`, `Bus 1`, `Master`) with stderr log. |
 | `scenes/<Name>.json` | Named mixer scenes shown in the **Scenes** sidebar tab and tray menu | `scenes::save_scene` (atomic) | Invalid/corrupt scene returns an error when loaded; missing active scene clears `settings.active_scene` at startup. |
@@ -33,6 +33,8 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
 | `sandbox_vst3` | `bool` | `false` | **Settings → Sandbox VST3 (experimental)**. Runs newly loaded VST3 inserts in separate `astral-vst-host.exe` worker processes (must sit beside `astral-app.exe`). Does not affect CLAP or already-loaded in-process inserts. |
 | `monitor_enabled` | `bool` | `true` | Global **Monitor** toggle. When `false`, shadow physical outputs with `follow_monitor: true` are muted. Virtual cables and `Independent` outputs stay live. |
 | `start_engine_on_launch` | `bool` | `true` | Automatically start the audio engine and virtual cables when `astral-app` launches (even when `monitor_enabled` is `false`). |
+| `audio_backend` | `"wasapi" \| "asio"` | `"wasapi"` | Active audio backend. Switching to `"asio"` falls back cleanly to `"wasapi"` if the build omits `--features asio` or opening the driver fails. |
+| `asio_device` | `string \| null` | `null` | Last selected ASIO driver name. Preserved when temporarily switching to `"wasapi"` so switching back to `"asio"` restores it automatically. |
 
 ### Example
 
@@ -40,11 +42,13 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
 {
   "sandbox_vst3": false,
   "monitor_enabled": true,
-  "start_engine_on_launch": true
+  "start_engine_on_launch": true,
+  "audio_backend": "wasapi",
+  "asio_device": null
 }
 ```
 
-Fallback: missing `sandbox_vst3` defaults to `false`, missing `monitor_enabled` / `start_engine_on_launch` default to `true`, and corrupt JSON falls back to `{ "sandbox_vst3": false, "monitor_enabled": true, "start_engine_on_launch": true }`.
+Fallback: missing `sandbox_vst3` defaults to `false`, missing `monitor_enabled` / `start_engine_on_launch` default to `true`, missing `audio_backend` defaults to `"wasapi"`, missing `asio_device` defaults to `null`, and corrupt JSON falls back to `AppState::default()`.
 
 ---
 

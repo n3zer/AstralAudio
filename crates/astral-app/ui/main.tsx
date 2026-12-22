@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   PanelLeft,
   Plus,
+  RefreshCw,
   Save,
   Settings2,
   X,
@@ -36,9 +37,11 @@ import {
   formatBindingTarget,
   getAutostart,
   keyEventToHotkey,
+  listAsioDrivers,
   listMidiInputs,
   listScenes,
   loadScene,
+  openAsioDownloadPage,
   removeBinding,
   saveScene,
   setAutostart,
@@ -504,6 +507,19 @@ function Settings({
   const [paths, set] = useState(data.paths);
   const [autostart, setAutostartState] = useState(data.start_with_windows);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  const [asioDrivers, setAsioDrivers] = useState<string[]>([]);
+  const [asioRefreshing, setAsioRefreshing] = useState(false);
+  const refreshAsioDrivers = useCallback(async () => {
+    setAsioRefreshing(true);
+    try {
+      const drivers = await listAsioDrivers();
+      setAsioDrivers(drivers);
+    } catch {
+      setAsioDrivers([]);
+    } finally {
+      setAsioRefreshing(false);
+    }
+  }, []);
   useEffect(() => {
     ref.current?.showModal();
     let active = true;
@@ -512,10 +528,21 @@ function Settings({
         if (active) setAutostartState(enabled);
       })
       .catch(fail);
+    void refreshAsioDrivers();
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshAsioDrivers]);
+  const selectedAsioDriver =
+    data.asio_device && asioDrivers.includes(data.asio_device)
+      ? data.asio_device
+      : (asioDrivers[0] ?? "");
+  const asioDisabled = !data.asio_supported || asioDrivers.length === 0;
+  const asioTooltip = !data.asio_supported
+    ? "ASIO support is not enabled in this build"
+    : asioDrivers.length === 0
+      ? "No ASIO drivers installed"
+      : "Use an ASIO audio interface";
   async function toggleAutostart(enabled: boolean) {
     setAutostartBusy(true);
     setAutostartState(enabled);
@@ -604,6 +631,95 @@ function Settings({
           {data.engine_running ? "Stop Engine" : "Start Engine"}
         </button>
       </div>
+      <div className="midi-row mb-2">
+        <span>Backend</span>
+        <div className="row" role="group" aria-label="Audio backend">
+          <button
+            type="button"
+            aria-pressed={data.audio_backend === "wasapi"}
+            onClick={() =>
+              void act({
+                AudioBackend: {
+                  backend: "wasapi",
+                  asio_device: data.asio_device,
+                },
+              })
+            }
+          >
+            WASAPI
+          </button>
+          <button
+            type="button"
+            aria-pressed={data.audio_backend === "asio"}
+            disabled={asioDisabled}
+            title={asioTooltip}
+            onClick={() =>
+              void act({
+                AudioBackend: {
+                  backend: "asio",
+                  asio_device: data.asio_device ?? asioDrivers[0] ?? null,
+                },
+              })
+            }
+          >
+            ASIO
+          </button>
+        </div>
+      </div>
+      {(data.audio_backend === "asio" || data.asio_supported) && (
+        <div className="midi-row mb-2">
+          <span>ASIO driver</span>
+          <select
+            aria-label="ASIO driver"
+            disabled={asioDrivers.length === 0}
+            value={selectedAsioDriver}
+            onChange={(e) =>
+              void act({
+                AudioBackend: {
+                  backend: data.audio_backend,
+                  asio_device: e.target.value || null,
+                },
+              })
+            }
+          >
+            {asioDrivers.length === 0 ? (
+              <option value="">No ASIO drivers found</option>
+            ) : (
+              asioDrivers.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))
+            )}
+          </select>
+          <button
+            type="button"
+            aria-label="Refresh ASIO drivers"
+            title="Refresh installed ASIO drivers"
+            disabled={asioRefreshing}
+            onClick={() => void refreshAsioDrivers()}
+          >
+            <RefreshCw />
+          </button>
+        </div>
+      )}
+      {(data.audio_backend === "asio" || asioDrivers.length === 0) && (
+        <div className="setting-toggle justify-between mb-2">
+          <span>
+            <small>
+              For external audio interfaces, prefer your manufacturer&apos;s
+              native ASIO driver.
+            </small>
+          </span>
+          <button
+            type="button"
+            title="Open official FlexASIO releases page in your default browser"
+            onClick={() => void openAsioDownloadPage().catch(fail)}
+          >
+            Get ASIO driver
+          </button>
+        </div>
+      )}
       <label className="setting-toggle">
         <input
           type="checkbox"
