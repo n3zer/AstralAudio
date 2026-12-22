@@ -31,7 +31,8 @@ pub const fn should_rebind_on_default_change(backend: AudioBackend) -> bool {
 
 #[cfg(any(test, all(feature = "asio", windows)))]
 fn normalize_driver_names(mut names: Vec<String>) -> Vec<String> {
-    names.retain(|n| !n.trim().is_empty());
+    let self_name = astral_virtual_asio::abi::DRIVER_NAME;
+    names.retain(|n| !n.trim().is_empty() && !n.trim().eq_ignore_ascii_case(self_name));
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     names
@@ -158,6 +159,8 @@ mod tests {
     fn asio_driver_normalization_sorts_dedups_and_drops_blanks() {
         let out = normalize_driver_names(vec![
             "Komplete Audio ASIO Driver".into(),
+            "AstralAudio Virtual ASIO".into(),
+            "astralaudio virtual asio".into(),
             " ".into(),
             "FL Studio ASIO".into(),
             "fl studio asio".into(),
