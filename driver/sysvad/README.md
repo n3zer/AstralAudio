@@ -1,8 +1,14 @@
-# AstralAudio Stage 5
+# AstralAudio Virtual Audio Driver (`AstralAudioVad`)
 
-This Windows 11 x64 test driver has one render pin and one capture pin. Both default to stereo 48 kHz IEEE float and accept packed signed PCM at 16, 24 or 32 bits. The service is AstralAudioVad and the hardware ID is `ROOT\ASTRALAUDIO_VAD`.
+This Windows 11 x64 test driver exposes **8 full-duplex render/capture endpoint pairs** (32 miniports total: 16 wave + 16 topology, verified by [check_endpoints.ps1](check_endpoints.ps1)). All pins advertise **48,000 Hz stereo only**: 32-bit IEEE float (default) and packed signed PCM at 16, 24, or 32 bits. The service is `AstralAudioVad` and the hardware ID is `ROOT\ASTRALAUDIO_VAD`.
 
-The source is derived from [Microsoft Windows-driver-samples at bc620750](https://github.com/microsoft/Windows-driver-samples/tree/bc620750290b6bd463a8168ade5e54255ab9cac7/audio/simpleaudiosample), covered by [MS-PL](LICENSE). In this revision SimpleAudioSample lives alongside audio/sysvad. Only its two-endpoint PortCls/WaveRT implementation and package project are retained. No upstream Git metadata, APO, tablet driver, file writer or tone generator is required.
+| Cable index | Windows Render / Capture Endpoint Names |
+| --- | --- |
+| `0` | `Astral Virtual Output 1` / `Astral Virtual Mic 1` |
+| `1` | `Astral Virtual Output 2` / `Astral Virtual Mic 2` |
+| `2`–`7` | `AstralAudio Virtual Cable 3`–`8` (same name for render and capture) |
+
+The source is derived from [Microsoft Windows-driver-samples at bc620750](https://github.com/microsoft/Windows-driver-samples/tree/bc620750290b6bd463a8168ade5e54255ab9cac7/audio/simpleaudiosample), covered by [MS-PL](LICENSE). In this revision `SimpleAudioSample` lives alongside `audio/sysvad`, expanded to 8 endpoint pairs in [minipairs.h](SimpleAudioSample/Source/Filters/minipairs.h) and [AstralAudioVad.inx](SimpleAudioSample/Source/Main/AstralAudioVad.inx) with 48 kHz-only formats in [astral_formats.h](SimpleAudioSample/Source/Filters/astral_formats.h). No upstream Git metadata, APO, tablet driver, file writer, or tone generator is required.
 
 ## 1. Install the build tools
 
@@ -90,15 +96,15 @@ sc.exe query AstralAudioVad
 Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -like '*Astral*' }
 ```
 
-Expect `KERNEL_DRIVER`, `STATE : 4 RUNNING` and `WIN32_EXIT_CODE : 0` for the service. All three PnP entries should show `Status : OK`.
+Expect `KERNEL_DRIVER`, `STATE : 4 RUNNING`, and `WIN32_EXIT_CODE : 0` for the service. All **17** PnP entries (`1` `MEDIA` device + `8` render + `8` capture `AudioEndpoint` entries) should show `Status : OK`:
 
-| Class | Friendly name |
+| Class | Friendly name(s) |
 | --- | --- |
-| MEDIA | AstralAudio Virtual Audio Device |
-| AudioEndpoint | Speakers (AstralAudio Virtual Audio Device) |
-| AudioEndpoint | Microphone Array (AstralAudio Virtual Audio Device) |
+| `MEDIA` | `AstralAudio Virtual Audio Device` |
+| `AudioEndpoint` (Cables 1–2) | `Astral Virtual Output 1/2`, `Astral Virtual Mic 1/2` |
+| `AudioEndpoint` (Cables 3–8) | `AstralAudio Virtual Cable 3`–`8` (render & capture pairs) |
 
-On `ASTRALTEST`, Windows added `oem5.inf`, the installer removed the stale `ROOT\MEDIA\0000` node and the active driver version was `16.59.37.395`. Published INF names, instance IDs and versions can vary.
+Published INF names (`oem*.inf`), instance IDs, and versions can vary. Run `.\driver\sysvad\check_endpoints.ps1` to confirm INF/miniport consistency (32 unique miniports, 80 `AddInterface` lines).
 
 ### Optional diagnostics
 
@@ -157,6 +163,12 @@ The [v2 mapping](../shared/astral_shm.h) occupies 529472 bytes with eight fixed 
 
 On normal close, disable all slots before releasing CLIENT and the PID together. The driver's [process notification callback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-pssetcreateprocessnotifyroutine) performs the same sequence on owner exit. Each direction discards old samples before acknowledging a new generation. Recovery relies on cooperative clients. The writable mapping does not protect against deliberate tampering.
 
-With the mixer closed and the first two virtual cables unmuted, run `cargo run --release -p astral-io --example cable_recovery -- 60` from a non-elevated shell. The test plays two distinct stereo signals, kills only its own worker, checks ownership and silence, then runs the live mixer for 60 seconds. Capture rings prime with 20 ms of silence when empty to absorb timing jitter.
+With the mixer closed and the first two virtual cables unmuted, run `cargo run --release -p astral-io --example cable_recovery -- 60` from a non-elevated shell. The test plays two distinct stereo signals, kills only its own worker, checks ownership and silence, then runs the live mixer for 60 seconds.
 
-Without a client the mic should return zeroes and rendered audio is discarded. With a client, test distinct left and right signals and verify capture underflow is zero-filled. There is no automatic loopback. Check heartbeat and xrun_count during sustained playback. A contended stream operation can return STATUS_DEVICE_BUSY. The timer skips a contested tick and uses elapsed time on the next tick.
+On the host side ([crates/astral-io/src/live/cables.rs](../../crates/astral-io/src/live/cables.rs)), capture rings prime with **960 frames (20 ms) of silence only once at startup / generation reset** (not on steady-state empty rings), then track ring occupancy with `StereoResampler` ASRC (target 960 frames, 250 ms EMA smoothing, `±1,000 ppm` bound, shared L/R fractional position) and record local post-resampling drops via `LiveStream::discarded_capture_frames()` without changing SHM ABI v2.
+
+Without a client the mic should return zeroes and rendered audio is discarded. With a client, test distinct left and right signals and verify capture underflow is zero-filled. There is no automatic loopback. Check `heartbeat` and `xrun_count` during sustained playback. A contended stream operation can return `STATUS_DEVICE_BUSY`; the timer skips a contested tick and uses elapsed time on the next tick.
+
+### Known Unaddressed Driver-Side Packet Skipping
+
+In [minwavertstream.cpp](SimpleAudioSample/Source/Main/minwavertstream.cpp), `CMiniportWaveRTStream::PublishCapturePacket` updates a 2-slot double-buffered packet record (`m_capturePackets[(generation >> 1) & 1]`) and `GetReadPacket` returns only the latest packet. If multiple periods elapse between reads, intermediate packets are overwritten/skipped (`m_captureStats.skipped`, emitted via ETW `AstralCapture`/`AstralGap`). Separately, when `ByteDisplacement > m_ulDmaBufferSize`, `WriteBytes` skips ahead to the last DMA revolution and drains up to `ASTRAL_CAPACITY` frames from SHM into a scratch buffer. If troubleshooting capture glitches beyond host-side clock drift, inspect `AstralGap` ETW events alongside `LiveStream::discarded_capture_frames()`.

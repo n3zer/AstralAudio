@@ -45,13 +45,13 @@ npm --prefix crates/astral-app/ui run build
 # 2. Debug run (launches Tauri mixer UI)
 cargo run -p astral-app
 
-# 3. Release build
-cargo build --release -p astral-app
+# 3. Release build (build both binaries to support optional VST3 process isolation)
+cargo build --release -p astral-app -p astral-vst-host
 ```
 
 Repeat `npm --prefix crates/astral-app/ui run build` after any change under `crates/astral-app/ui/`. Note that [crates/astral-app/tauri.conf.json](../crates/astral-app/tauri.conf.json) also declares `"beforeBuildCommand": "npm --prefix ui run build"` for Tauri CLI builds, while plain `cargo build` embeds the existing `crates/astral-app/ui/dist/` directory.
 
-The release binary is emitted at `target\release\astral-app.exe`.
+The release binaries are emitted at `target\release\astral-app.exe` and `target\release\astral-vst-host.exe`. **Keep both executables in the same directory** when enabling **Settings → Sandbox VST3 (experimental)**; `astral-app.exe` resolves the worker via `current_exe().with_file_name("astral-vst-host.exe")`.
 
 ---
 
@@ -64,6 +64,10 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+Current verified suite counts (Windows 11 x64):
+- Rust workspace: **133 passed, 8 ignored** (`astral-app`: 45 passed / 1 ignored; `astral-engine`: 27 passed; `astral-io`: 23 passed / 1 ignored; `astral-plugin-host`: 20 passed / 3 ignored; `astral-vst-host`: 10 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+- Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests
 
@@ -83,6 +87,10 @@ These tests are marked `#[ignore]` because they require hardware/driver setup, m
 | `diag_probe` | `astral-io` | Windows; writes and clears own-PID override in HKCU Audio DefaultEndpoint | `cargo test -p astral-io diag_probe -- --ignored --nocapture` |
 | `pro_q_editor_state_reaches_playback` | `astral-plugin-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-plugin-host pro_q_editor_state_reaches_playback -- --ignored --nocapture` |
 | `pro_q_live_gain` | `astral-plugin-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-plugin-host pro_q_live_gain -- --ignored --nocapture` |
+| `pro_q_sidechain` | `astral-plugin-host` | `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-plugin-host pro_q_sidechain -- --ignored --nocapture` |
+| `sandbox_pro_q_insert` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker sandbox_pro_q_insert -- --ignored --nocapture` |
+| `crash_and_reload` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker crash_and_reload -- --ignored --nocapture` |
+| `pro_q_state` | `astral-vst-host` | Windows + `ASTRAL_PRO_Q4` env var pointing to a trusted Pro-Q 4 `.vst3` | `$env:ASTRAL_PRO_Q4 = "C:\Path\To\Pro-Q 4.vst3"; cargo test -p astral-vst-host --test worker pro_q_state -- --ignored --nocapture` |
 
 ### Driver & Headless Verification Utilities
 

@@ -146,49 +146,58 @@ impl Console {
         value: Option<u8>,
     ) -> Option<Action> {
         let s = &self.session;
+        let ch_index = |id: u32| s.channels.iter().position(|c| c.id == id);
         match target {
-            BindingTarget::ChannelMute(i) => {
-                let c = s.channels.get(*i)?;
-                Some(Action::Fader(*i, None, c.gain, !c.mute))
+            BindingTarget::ChannelMute(id) => {
+                let i = ch_index(*id)?;
+                let c = &s.channels[i];
+                Some(Action::Fader(i, None, c.gain, !c.mute))
             }
-            BindingTarget::ChannelSolo(i) => {
-                let c = s.channels.get(*i)?;
+            BindingTarget::ChannelSolo(id) => {
+                let i = ch_index(*id)?;
+                let c = &s.channels[i];
                 if c.role == Role::Output {
                     return None;
                 }
-                Some(Action::Solo(*i, !c.solo))
+                Some(Action::Solo(i, !c.solo))
             }
-            BindingTarget::ChannelFxBypass(i) => {
-                let c = s.channels.get(*i)?;
-                Some(Action::ChannelFxBypass(*i, !c.fx_bypass))
+            BindingTarget::ChannelFxBypass(id) => {
+                let i = ch_index(*id)?;
+                let c = &s.channels[i];
+                Some(Action::ChannelFxBypass(i, !c.fx_bypass))
             }
-            BindingTarget::ChannelFader(i) => {
-                let c = s.channels.get(*i)?;
+            BindingTarget::ChannelFader(id) => {
+                let i = ch_index(*id)?;
+                let c = &s.channels[i];
                 let cc = value?;
-                Some(Action::Fader(*i, None, midi_cc_to_fader(cc), c.mute))
+                Some(Action::Fader(i, None, midi_cc_to_fader(cc), c.mute))
             }
-            BindingTarget::ChannelPan(i) => {
-                s.channels.get(*i)?;
+            BindingTarget::ChannelPan(id) => {
+                let i = ch_index(*id)?;
                 let cc = value?;
-                Some(Action::Pan(*i, midi_cc_to_pan(cc)))
+                Some(Action::Pan(i, midi_cc_to_pan(cc)))
             }
-            BindingTarget::SendMute(i, j) => {
-                let send = s.channels.get(*i)?.sends.get(*j)?;
-                Some(Action::Fader(*i, Some(*j), send.gain, !send.mute))
+            BindingTarget::SendMute(id, j) => {
+                let i = ch_index(*id)?;
+                let send = s.channels[i].sends.get(*j)?;
+                Some(Action::Fader(i, Some(*j), send.gain, !send.mute))
             }
-            BindingTarget::SendLevel(i, j) => {
-                let send = s.channels.get(*i)?.sends.get(*j)?;
+            BindingTarget::SendLevel(id, j) => {
+                let i = ch_index(*id)?;
+                let send = s.channels[i].sends.get(*j)?;
                 let cc = value?;
-                Some(Action::Fader(*i, Some(*j), midi_cc_to_fader(cc), send.mute))
+                Some(Action::Fader(i, Some(*j), midi_cc_to_fader(cc), send.mute))
             }
-            BindingTarget::InsertBypass(i, j) => {
-                let slot = s.channels.get(*i)?.chain.slots.get(*j)?;
-                Some(Action::Mix(*i, *j, slot.wet_dry, !slot.bypass))
+            BindingTarget::InsertBypass(id, j) => {
+                let i = ch_index(*id)?;
+                let slot = s.channels[i].chain.slots.get(*j)?;
+                Some(Action::Mix(i, *j, slot.wet_dry, !slot.bypass))
             }
-            BindingTarget::InsertWet(i, j) => {
-                let slot = s.channels.get(*i)?.chain.slots.get(*j)?;
+            BindingTarget::InsertWet(id, j) => {
+                let i = ch_index(*id)?;
+                let slot = s.channels[i].chain.slots.get(*j)?;
                 let cc = value?;
-                Some(Action::Mix(*i, *j, midi_cc_to_wet(cc), slot.bypass))
+                Some(Action::Mix(i, *j, midi_cc_to_wet(cc), slot.bypass))
             }
             BindingTarget::ToggleMonitor => Some(Action::Monitor),
             BindingTarget::ToggleSafetyLimiter => {
@@ -743,7 +752,7 @@ impl Console {
                     let cable_id = self
                         .app_pool
                         .plan_assign(id, &app, s, &self.audio.devices)?;
-                    let (_, warning) = self.app_pool.assign_on_cable(
+                    let (binding, warning) = self.app_pool.assign_on_cable(
                         id,
                         app,
                         cable_id,
@@ -751,7 +760,13 @@ impl Console {
                         |dev| self.audio.set_device(s, id, dev).map_err(|e| e.to_string()),
                     )?;
                     if let Some(msg) = warning {
-                        return Err(msg.into());
+                        let warning = format!(
+                            "Warning: {} is routed to Cable {}, but cleanup of the previous app failed: {msg}",
+                            binding.name,
+                            binding.cable_id + 1
+                        );
+                        eprintln!("[app-pool] {warning}");
+                        return Err(warning.into());
                     }
                 } else {
                     self.audio.set_device(s, id, Device::default())?;
@@ -1859,11 +1874,10 @@ pub fn run(start_minimized: bool) -> Result {
         .map(AppState::load)
         .unwrap_or_default();
     let bindings_path = config_dir.as_ref().map(|dir| dir.join("bindings.json"));
-    let bindings = bindings_path
+    let mut bindings = bindings_path
         .as_deref()
         .map(BindingsStore::load)
         .unwrap_or_default();
-    let initial_bindings = bindings.bindings.clone();
     let initial_midi = bindings.midi_input.clone();
     if let (Some(dir), Some(active)) = (scenes_dir.as_deref(), settings.active_scene.as_deref())
         && scenes::existing_scene_path(dir, active).is_err()
@@ -1874,6 +1888,13 @@ pub fn run(start_minimized: bool) -> Result {
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
+    if bindings.migrate_to_channel_ids(&session.channels)
+        && let Some(path) = &bindings_path
+        && let Err(err) = bindings.save(path)
+    {
+        eprintln!("Bindings migration save failed ({}): {err}", path.display());
+    }
+    let initial_bindings = bindings.bindings.clone();
     audio.sandbox_vst3 = app_state.sandbox_vst3;
     audio.safety_limiter = settings.safety_limiter;
     audio.set_monitor_enabled(app_state.monitor_enabled);
@@ -2287,9 +2308,9 @@ mod tests {
 
         assert_eq!(c.snapshot()["channels"][0]["fx_bypass"], false);
 
-        // Toggle via BindingTarget::ChannelFxBypass without altering slot bypass.
+        // Toggle via BindingTarget::ChannelFxBypass (stable channel ID 1) without altering slot bypass.
         let action = c
-            .binding_action_for_target(&BindingTarget::ChannelFxBypass(0), None)
+            .binding_action_for_target(&BindingTarget::ChannelFxBypass(1), None)
             .ok_or("expected action")?;
         c.apply(action)?;
         assert!(c.dirty_since.is_some());
@@ -2314,13 +2335,45 @@ mod tests {
 
         // Toggle back off leaves individual slot bypass intact.
         let off = c
-            .binding_action_for_target(&BindingTarget::ChannelFxBypass(0), None)
+            .binding_action_for_target(&BindingTarget::ChannelFxBypass(1), None)
             .ok_or("expected action")?;
         c.apply(off)?;
         assert_eq!(c.snapshot()["channels"][0]["fx_bypass"], false);
         assert!(c.session.channels[0].chain.slots[0].bypass);
 
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn bindings_resolve_by_stable_channel_id_after_reorder_and_delete() -> Result {
+        let mut c = offline();
+        // initial(): [id=1 Input, id=2 Bus 1, id=3 Master]
+        // Reorder so Input (id=1) moves to index 2.
+        c.session.channels.rotate_left(1);
+        assert_eq!(c.session.channels[2].id, 1);
+
+        let mute = c
+            .binding_action_for_target(&BindingTarget::ChannelMute(1), None)
+            .ok_or("expected mute action for channel id 1")?;
+        c.apply(mute)?;
+        assert!(c.session.channels[2].mute);
+        assert!(!c.session.channels[0].mute);
+
+        // Delete Bus 1 (id=2); binding for id=1 still targets Input (now index 1).
+        c.apply(Action::DeleteBus(0))?;
+        assert_eq!(c.session.channels[1].id, 1);
+        let unmute = c
+            .binding_action_for_target(&BindingTarget::ChannelMute(1), None)
+            .ok_or("expected unmute action after deleting another channel")?;
+        c.apply(unmute)?;
+        assert!(!c.session.channels[1].mute);
+
+        // Deleted channel ID resolves safely to None.
+        assert!(
+            c.binding_action_for_target(&BindingTarget::ChannelMute(2), None)
+                .is_none()
+        );
         Ok(())
     }
 

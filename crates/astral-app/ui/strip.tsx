@@ -732,7 +732,7 @@ function Insert({
         label: "Set 0% (Dry)",
         action: () => mix(i, j, { wet: 0 }),
       },
-      ...bindingMenuItems({ InsertWet: [i, j] }),
+      ...bindingMenuItems({ InsertWet: [c.id, j] }),
     ],
   );
   const crashed = s.sandbox?.status === "crashed";
@@ -808,7 +808,7 @@ function Insert({
           },
           { kind: "divider" },
           ...copyItems,
-          ...bindingMenuItems({ InsertBypass: [i, j] }),
+          ...bindingMenuItems({ InsertBypass: [c.id, j] }),
           { kind: "divider" },
           {
             kind: "item",
@@ -905,7 +905,7 @@ function Insert({
                   label: s.bypass ? "Enable Effect" : "Bypass Effect",
                   action: () => mix(i, j, { bypass: !s.bypass }),
                 },
-                ...bindingMenuItems({ InsertBypass: [i, j] }),
+                ...bindingMenuItems({ InsertBypass: [c.id, j] }),
               ]);
             }}
           >
@@ -982,7 +982,7 @@ function Rack({
                 label: c.fx_bypass ? "Enable FX Chain" : "Bypass FX Chain",
                 action: () => setFxBypass(i, !c.fx_bypass),
               },
-              ...bindingMenuItems({ ChannelFxBypass: i }),
+              ...bindingMenuItems({ ChannelFxBypass: c.id }),
             ]);
           }}
         >
@@ -1067,6 +1067,7 @@ const gainDb = (dB: number) => 10 ** (dB / 20);
 
 function Fader({
   level,
+  channelId,
   i,
   j = null,
   name,
@@ -1075,6 +1076,7 @@ function Fader({
   showSolo,
 }: {
   level: Level;
+  channelId: number;
   i: number;
   j?: number | null;
   name: string;
@@ -1129,7 +1131,7 @@ function Fader({
                   },
                 ]
               : []),
-            ...bindingMenuItems({ ChannelFader: i }),
+            ...bindingMenuItems({ ChannelFader: channelId }),
           ]
         : [
             {
@@ -1159,7 +1161,7 @@ function Fader({
               label: "Toggle Mute",
               action: () => adjust(i, j, { mute: !mute }),
             },
-            ...bindingMenuItems({ SendLevel: [i, j!] }),
+            ...bindingMenuItems({ SendLevel: [channelId, j!] }),
             { kind: "divider" },
             {
               kind: "item",
@@ -1179,7 +1181,7 @@ function Fader({
       },
       { kind: "item", label: "Hard Left (L)", action: () => setPan(i, -1) },
       { kind: "item", label: "Hard Right (R)", action: () => setPan(i, 1) },
-      ...bindingMenuItems({ ChannelPan: i }),
+      ...bindingMenuItems({ ChannelPan: channelId }),
     ],
   );
   const slider = (
@@ -1223,7 +1225,7 @@ function Fader({
             action: () => adjust(i, j, { mute: !mute }),
           },
           ...bindingMenuItems(
-            channel ? { ChannelMute: i } : { SendMute: [i, j!] },
+            channel ? { ChannelMute: channelId } : { SendMute: [channelId, j!] },
           ),
         ]);
       }}
@@ -1283,7 +1285,7 @@ function Fader({
                     label: solo ? "Unsolo" : "Toggle Solo",
                     action: () => setSolo(i, !solo),
                   },
-                  ...bindingMenuItems({ ChannelSolo: i }),
+                  ...bindingMenuItems({ ChannelSolo: channelId }),
                 ]);
               }}
             >
@@ -1339,6 +1341,7 @@ function Deck({ c, i, online }: Props & { online: boolean }) {
       </div>
       <Fader
         level={c}
+        channelId={c.id}
         name={c.name}
         i={i}
         solo={c.solo}
@@ -1448,7 +1451,7 @@ export function Strip({
             },
           ]
         : []),
-      ...bindingMenuItems({ ChannelMute: i }),
+      ...bindingMenuItems({ ChannelMute: c.id }),
       { kind: "divider" },
       {
         kind: "item",
@@ -1621,7 +1624,7 @@ export function Strip({
                 label: "Toggle Mute",
                 action: () => adjust(i, j, { mute: !s.mute }),
               },
-              ...bindingMenuItems({ SendLevel: [i, j] }),
+              ...bindingMenuItems({ SendLevel: [c.id, j] }),
               { kind: "divider" },
               {
                 kind: "item",
@@ -1644,7 +1647,13 @@ export function Strip({
               >
                 {s.tap}
               </button>
-              <Fader level={s} i={i} j={j} name={"send to " + target} />
+              <Fader
+                level={s}
+                channelId={c.id}
+                i={i}
+                j={j}
+                name={"send to " + target}
+              />
               <button
                 className="remove"
                 aria-label={"Remove send to " + target}

@@ -183,9 +183,56 @@ mod chain;
 mod console;
 mod mixer;
 mod scenes;
+#[cfg(windows)]
+struct SingleInstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>, std::io::Error> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<u16> = "Local\\AstralAudio_SingleInstance"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // Existence alone enforces single-instance ownership; the OS cleans up on exit/crash.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            CloseHandle(handle);
+        }
+        return Ok(None);
+    }
+    Ok(Some(SingleInstanceGuard(handle)))
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> Result<Option<()>, std::io::Error> {
+    Ok(Some(()))
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_none() {
+        let Some(_instance) = acquire_single_instance()? else {
+            eprintln!("AstralAudio is already running.");
+            return Ok(());
+        };
         return mixer::run(false);
     }
     if args.len() == 1
@@ -193,6 +240,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .peek()
             .is_some_and(|s| matches!(s.as_str(), "--minimized" | "--tray"))
     {
+        let Some(_instance) = acquire_single_instance()? else {
+            eprintln!("AstralAudio is already running.");
+            return Ok(());
+        };
         return mixer::run(true);
     }
     if args.peek().is_some_and(|s| {

@@ -1,18 +1,27 @@
 use crate::console::write_atomic;
+use astral_plugin_host::preset::ChannelPreset;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Arc};
 
+pub const BINDINGS_SCHEMA_VERSION: u32 = 2;
+
+fn legacy_schema_version() -> u32 {
+    1
+}
+
+/// Channel-scoped targets store stable `ChannelPreset::id` values (`u32`) in schema v2.
+/// Legacy v1 files (no `schema_version`) contain 0-based visual indices and migrate on load.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BindingTarget {
-    ChannelMute(usize),
-    ChannelSolo(usize),
-    ChannelFxBypass(usize),
-    ChannelFader(usize),
-    ChannelPan(usize),
-    SendMute(usize, usize),
-    SendLevel(usize, usize),
-    InsertBypass(usize, usize),
-    InsertWet(usize, usize),
+    ChannelMute(u32),
+    ChannelSolo(u32),
+    ChannelFxBypass(u32),
+    ChannelFader(u32),
+    ChannelPan(u32),
+    SendMute(u32, usize),
+    SendLevel(u32, usize),
+    InsertBypass(u32, usize),
+    InsertWet(u32, usize),
     ToggleMonitor,
     ToggleSafetyLimiter,
     LoadScene(String),
@@ -46,8 +55,10 @@ pub struct Binding {
     pub trigger: BindingTrigger,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingsStore {
+    #[serde(default = "legacy_schema_version")]
+    pub schema_version: u32,
     /// `None` opens all available MIDI inputs; `Some("")` disables MIDI input.
     #[serde(default)]
     pub midi_input: Option<String>,
@@ -55,12 +66,64 @@ pub struct BindingsStore {
     pub bindings: Vec<Binding>,
 }
 
+impl Default for BindingsStore {
+    fn default() -> Self {
+        Self {
+            schema_version: BINDINGS_SCHEMA_VERSION,
+            midi_input: None,
+            bindings: Vec::new(),
+        }
+    }
+}
+
 impl BindingsStore {
     pub fn load(path: &Path) -> Self {
         let Ok(bytes) = fs::read(path) else {
             return Self::default();
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        let mut store: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        if store.bindings.is_empty() {
+            store.schema_version = BINDINGS_SCHEMA_VERSION;
+        }
+        store
+    }
+
+    /// Upgrade legacy v1 visual-index targets to stable v2 channel IDs.
+    /// Entries whose legacy index does not exist in `channels` are dropped to avoid misbinding.
+    pub fn migrate_to_channel_ids(&mut self, channels: &[ChannelPreset]) -> bool {
+        if self.schema_version >= BINDINGS_SCHEMA_VERSION {
+            return false;
+        }
+        let map_id = |index: u32| channels.get(index as usize).map(|c| c.id);
+        let mut migrated: Vec<Binding> = Vec::with_capacity(self.bindings.len());
+        for mut binding in self.bindings.drain(..) {
+            let next_target = match binding.target {
+                BindingTarget::ChannelMute(i) => map_id(i).map(BindingTarget::ChannelMute),
+                BindingTarget::ChannelSolo(i) => map_id(i).map(BindingTarget::ChannelSolo),
+                BindingTarget::ChannelFxBypass(i) => map_id(i).map(BindingTarget::ChannelFxBypass),
+                BindingTarget::ChannelFader(i) => map_id(i).map(BindingTarget::ChannelFader),
+                BindingTarget::ChannelPan(i) => map_id(i).map(BindingTarget::ChannelPan),
+                BindingTarget::SendMute(i, j) => map_id(i).map(|id| BindingTarget::SendMute(id, j)),
+                BindingTarget::SendLevel(i, j) => {
+                    map_id(i).map(|id| BindingTarget::SendLevel(id, j))
+                }
+                BindingTarget::InsertBypass(i, j) => {
+                    map_id(i).map(|id| BindingTarget::InsertBypass(id, j))
+                }
+                BindingTarget::InsertWet(i, j) => {
+                    map_id(i).map(|id| BindingTarget::InsertWet(id, j))
+                }
+                other => Some(other),
+            };
+            if let Some(target) = next_target {
+                binding.target = target;
+                migrated.retain(|b| b.target != binding.target);
+                migrated.push(binding);
+            }
+        }
+        self.bindings = migrated;
+        self.schema_version = BINDINGS_SCHEMA_VERSION;
+        true
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -584,10 +647,11 @@ mod tests {
         assert_eq!(BindingsStore::load(&path), BindingsStore::default());
 
         let mut store = BindingsStore {
+            schema_version: BINDINGS_SCHEMA_VERSION,
             midi_input: Some("Launchkey".into()),
             bindings: Vec::new(),
         };
-        let target = BindingTarget::ChannelMute(0);
+        let target = BindingTarget::ChannelMute(1);
         let hotkey = BindingTrigger::Hotkey {
             modifiers: 0x0003,
             vk_code: 0x4D,
@@ -628,6 +692,68 @@ mod tests {
         assert_eq!(BindingsStore::load(&path), BindingsStore::default());
         std::fs::write(&path, b"{}").unwrap();
         assert_eq!(BindingsStore::load(&path), BindingsStore::default());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_index_bindings_migrate_to_stable_channel_ids() {
+        use crate::console::initial;
+        let dir = std::env::temp_dir().join(format!("astral-bindings-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bindings.json");
+
+        // Legacy v1 JSON (no schema_version): index 0 -> id 1 (Input), index 2 -> id 3 (Master),
+        // index 9 -> dropped (out of range).
+        let legacy = serde_json::json!({
+            "midi_input": null,
+            "bindings": [
+                {
+                    "target": { "ChannelMute": 0 },
+                    "trigger": { "Hotkey": { "modifiers": 2, "vk_code": 77, "label": "Ctrl+M" } }
+                },
+                {
+                    "target": { "SendLevel": [0, 0] },
+                    "trigger": { "Midi": { "device": null, "channel": 1, "kind": "Cc", "number": 7, "label": "CC 7 · Ch 1" } }
+                },
+                {
+                    "target": { "InsertBypass": [2, 1] },
+                    "trigger": { "Hotkey": { "modifiers": 2, "vk_code": 66, "label": "Ctrl+B" } }
+                },
+                {
+                    "target": { "ChannelMute": 9 },
+                    "trigger": { "Hotkey": { "modifiers": 2, "vk_code": 88, "label": "Ctrl+X" } }
+                },
+                {
+                    "target": "ToggleMonitor",
+                    "trigger": { "Hotkey": { "modifiers": 3, "vk_code": 77, "label": "Ctrl+Alt+M" } }
+                }
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let mut store = BindingsStore::load(&path);
+        assert_eq!(store.schema_version, 1);
+        let session = initial();
+        assert!(store.migrate_to_channel_ids(&session.channels));
+        assert_eq!(store.schema_version, BINDINGS_SCHEMA_VERSION);
+        // Re-running migration on v2 is a no-op.
+        assert!(!store.migrate_to_channel_ids(&session.channels));
+        let targets: Vec<_> = store.bindings.iter().map(|b| &b.target).collect();
+        assert_eq!(
+            targets,
+            vec![
+                &BindingTarget::ChannelMute(1),
+                &BindingTarget::SendLevel(1, 0),
+                &BindingTarget::InsertBypass(3, 1),
+                &BindingTarget::ToggleMonitor,
+            ]
+        );
+        store.save(&path).unwrap();
+        let reloaded = BindingsStore::load(&path);
+        assert_eq!(reloaded.schema_version, BINDINGS_SCHEMA_VERSION);
+        assert_eq!(reloaded, store);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

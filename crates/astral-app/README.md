@@ -9,11 +9,28 @@ npm --prefix crates/astral-app/ui run build
 cargo run -p astral-app
 ```
 
+For release builds with optional **Settings → Sandbox VST3 (experimental)** support, build both binaries together and keep `astral-app.exe` and `astral-vst-host.exe` in the same folder:
+
+```powershell
+cargo build --release -p astral-app -p astral-vst-host
+```
+
 Repeat the frontend build after changing the UI. Pass `-- --help` to Cargo to list
-the existing command-line modes. Only launching without arguments starts Tauri.
+the CLI modes (`--minimized`, `--tray`, `--list-plugins`, `--test-plugin`,
+`--passthrough`, `--load-chain`/`--plugin`/`--open-editor`/`--save-chain`; unlisted
+`--smoke` lists devices and checks an in-process FX chain swap). Only launching
+without arguments (or with `--minimized` / `--tray`) starts Tauri.
+
+For full documentation of architecture, configuration schemas, build/install, and
+troubleshooting, see [../../docs/architecture.md](../../docs/architecture.md),
+[../../docs/configuration.md](../../docs/configuration.md),
+[../../docs/build-and-install.md](../../docs/build-and-install.md), and
+[../../docs/usage-and-troubleshooting.md](../../docs/usage-and-troubleshooting.md).
 
 For a cable check, click **Load**, open [test-3-cables.json](scenes/test-3-cables.json),
-and turn **Monitor** on. Confirm 48000 Hz. Play into Windows playback endpoints
+and confirm the engine is running at 48000 Hz (it starts automatically on launch
+when `start_engine_on_launch` is `true`, and virtual cables stay live regardless
+of the global **Monitor** toggle). Play into Windows playback endpoints
 Astral Virtual Output 1, Astral Virtual Output 2 and AstralAudio Virtual Cable 3.
 Record from AstralAudio Virtual Cable 4, 5 and 6 respectively. Test Mic 1–3
 are mixer aliases. This scene sends no audio to physical speakers.
@@ -57,17 +74,30 @@ drop or Escape to cancel. Drag Send to a destination strip to route audio.
 Drop trusted presets on an empty part of the workspace for a session or on a
 strip for a chain. Scanning and loading plugins can execute native code.
 
-Closing the mixer destroys its WebView. Use the tray to reopen, toggle monitoring
-or quit. An editor runs independently and applies captured state when it closes.
-Close it before saving, replacing or moving effects. Loading a full session stops
-monitoring. Adding a bus while monitoring restarts the stream with the new graph.
+Closing the mixer destroys its WebView. Use the tray to reopen, toggle monitoring,
+switch scenes, or quit. An **in-process** plugin editor locks structural mutations
+until it closes and commits captured state back to the slot; **sandboxed VST3**
+editors (when **Settings → Sandbox VST3 (experimental)** is enabled) open in
+separate worker windows via `astral-vst-host.exe` and toggle independently per
+worker (one editor per worker, no `SetParent` embedding). Loading a full session
+restarts the live engine stream with the new graph (preserving `monitor_enabled`).
+Adding a bus while the engine is running restarts the stream with the new graph.
+
+In-process VST3 inserts with an active stereo or mono `kAux` bus display a compact
+`SC` sidechain source selector (post-fader key; cycles rejected; omitted from JSON
+when `None` and cleaned up on source/slot deletion). Sandboxed VST3 inserts show a
+`Crashed` badge and `Reload` button if the worker exits or hangs, and do not
+support sidechain yet.
 
 The v1 session stores strips in display order. Routing uses stable numeric IDs.
 Each strip stores a zero-based `virtual_cable_id` separately from its local
-`virtual_device_name` alias and `expose_as_virtual_device` switch. Older sessions
-without an ID stay unassigned. Select cable 1–8 on a strip with monitoring at
-48 kHz. An enabled input replaces its hardware source with cable render audio.
-Disabling it restores the hardware source. Groups and outputs send post-fader
-audio to capture alongside normal routing. Each cable accepts one input and one
-capture owner. Use mixer sends for fan-out or summing. Settings shows live
+`virtual_device_name` alias, `expose_as_virtual_device` switch, and output
+`follow_monitor` flag (`true` by default; `Independent` outputs keep playing when
+global **Monitor** is off). Older sessions without an ID stay unassigned. Select
+cable 1–8 on a strip with the engine running at 48 kHz (or pick an app under
+**Source** for transient auto-pooled routing; auto-cables are stripped on save and
+reset on clean quit). An enabled input replaces its hardware source with cable
+render audio. Disabling it restores the hardware source. Groups and outputs send
+post-fader audio to capture alongside normal routing. Each cable accepts one input
+and one capture owner. Use mixer sends for fan-out or summing. Settings shows live
 driver counters. Renaming an alias leaves Windows endpoint names unchanged.

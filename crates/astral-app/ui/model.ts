@@ -448,7 +448,8 @@ export function formatBindingTarget(
   if (target === "ToggleMonitor") return "Monitor Toggle";
   if (target === "ToggleSafetyLimiter") return "Safety Limiter";
   if ("LoadScene" in target) return "Scene: " + target.LoadScene;
-  const chName = (i: number) => channels[i]?.name ?? "Ch " + (i + 1);
+  const ch = (id: number) => channels.find((c) => c.id === id);
+  const chName = (id: number) => ch(id)?.name ?? "Missing ch #" + id;
   if ("ChannelMute" in target) return chName(target.ChannelMute) + " Mute";
   if ("ChannelSolo" in target) return chName(target.ChannelSolo) + " Solo";
   if ("ChannelFxBypass" in target) {
@@ -457,21 +458,21 @@ export function formatBindingTarget(
   if ("ChannelFader" in target) return chName(target.ChannelFader) + " Fader";
   if ("ChannelPan" in target) return chName(target.ChannelPan) + " Pan";
   if ("SendMute" in target) {
-    const [i, j] = target.SendMute;
-    return chName(i) + " Send " + (j + 1) + " Mute";
+    const [id, j] = target.SendMute;
+    return chName(id) + " Send " + (j + 1) + " Mute";
   }
   if ("SendLevel" in target) {
-    const [i, j] = target.SendLevel;
-    return chName(i) + " Send " + (j + 1) + " Level";
+    const [id, j] = target.SendLevel;
+    return chName(id) + " Send " + (j + 1) + " Level";
   }
   if ("InsertBypass" in target) {
-    const [i, j] = target.InsertBypass;
-    const fx = channels[i]?.slots[j]?.name ?? "FX " + (j + 1);
-    return chName(i) + " · " + fx + " Bypass";
+    const [id, j] = target.InsertBypass;
+    const fx = ch(id)?.slots[j]?.name ?? "FX " + (j + 1);
+    return chName(id) + " · " + fx + " Bypass";
   }
-  const [i, j] = target.InsertWet;
-  const fx = channels[i]?.slots[j]?.name ?? "FX " + (j + 1);
-  return chName(i) + " · " + fx + " Wet";
+  const [id, j] = target.InsertWet;
+  const fx = ch(id)?.slots[j]?.name ?? "FX " + (j + 1);
+  return chName(id) + " · " + fx + " Wet";
 }
 const VK_MAP: Record<string, [number, string]> = {
   Space: [0x20, "Space"],

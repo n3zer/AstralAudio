@@ -1019,7 +1019,7 @@ function App() {
                           i={i}
                           key={c.id}
                           channels={data.channels}
-                          online={!!data.rate}
+                          online={data.engine_running}
                           onSaveScene={requestSaveScene}
                         />
                       ),

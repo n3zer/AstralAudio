@@ -115,14 +115,23 @@ fn control<T: Send + 'static>(
 }
 
 pub(crate) fn inspect(path: PathBuf) -> Result<Vec<PluginInfo>> {
+    inspect_filtered(path, false)
+}
+
+pub(crate) fn inspect_effects(path: PathBuf) -> Result<Vec<PluginInfo>> {
+    inspect_filtered(path, true)
+}
+
+fn inspect_filtered(path: PathBuf, fx_only: bool) -> Result<Vec<PluginInfo>> {
     let path = module::normalize_path(path);
     control(move |state| {
-        Ok(state
-            .module(path)?
-            .classes()
-            .into_iter()
-            .map(|(_, info)| info)
-            .collect())
+        let module = state.module(path)?;
+        let classes = if fx_only {
+            module.effect_classes()
+        } else {
+            module.classes()
+        };
+        Ok(classes.into_iter().map(|(_, info)| info).collect())
     })
 }
 

@@ -30,30 +30,68 @@ teardown in Drop.
 
 ## VST3
 
-Phase 3.2 pins vst3 0.3.0 for its generated SDK interfaces, ABI-specific
-class IDs and reference-counted COM pointers. This keeps handwritten
-vtables out of the host and lets the audio path call IAudioProcessor
-directly. libloading 0.8.9 supplies the module loader already used by CLAP.
+Uses `vst3` `0.3.0` for generated SDK interfaces, ABI-specific class IDs, and
+reference-counted COM pointers (no handwritten vtables in the host), and
+`libloading` `0.8.9` for module loading.
 
-One VST3 control thread owns factories, components, controllers and module
-handles. Instances of the same canonical path share a module. Combined
-controllers share component initialization. Separate controllers have
-their own lifecycle and connect through IConnectionPoint when available.
-Parameter ranges and defaults use normalized VST3 values. The adapter
-negotiates stereo main buses with 32-bit float samples and disables extra
-audio buses. Prepared bus arrays and fixed stack channel pointers alias
-the engine buffers in place. Activation caches getLatencySamples(). Reset
-toggles setProcessing when supported. The last instance releases its COM
-references before the module exit hook and library unload.
+One `"VST3 control"` thread (Per-Monitor v2 DPI-aware on Windows) owns
+factories, components, controllers, editor loops, and module handles. Instances
+of the same normalized canonical path share one `Rc<Module>`. On Windows,
+`strip_windows_verbatim()` strips `\\?\` from drive paths and `\\?\UNC\` paths
+shorter than 260 UTF-16 code units while keeping `\\?\` for longer paths and
+`\\?\Volume{...}\` paths. Combined controllers share component initialization;
+separate controllers have their own lifecycle and connect through
+`IConnectionPoint` when available. Parameter ranges and defaults use normalized
+VST3 values.
+
+The adapter negotiates stereo (`kStereo`) main buses with 32-bit float samples
+(`kSample32`, `kRealtime`), detects and activates the first stereo or mono `kAux`
+audio input bus (`1..count.min(64)`) for playback sidechain (falling back to
+silent zeroed input with `silenceFlags` when disconnected, and mono `(L + R) * 0.5`
+downmix), and disables all other extra audio buses. Prepared bus arrays alias the
+engine's main buffers in place; auxiliary key audio is copied into isolated
+preallocated buffers. Activation caches `getLatencySamples()`. Reset toggles
+`setProcessing` when supported (`kNotImplemented` is accepted). The last instance
+releases its COM references before the module exit hook and library unload.
+
+Native Win32 editors (`window.rs`, `vst3/editor.rs`) run in standalone DPI-aware
+windows (`WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX`, no `SetParent` embedding)
+with a dedicated editor `Instance` (`editor_messages: true`), lock-free live
+parameter edit forwarding (`edits.rs`), and mirrored audio (`mirror.rs`). For
+optional out-of-process VST3 isolation, see [../astral-vst-host/README.md](../astral-vst-host/README.md).
 
 ## CLAP
 
-Phase 3.1 pins clack-host and clack-extensions to 0.2.0 and clap-sys to
-0.5.0 for the stereo buffer descriptors. Each instance has a dedicated
-control thread for initialization, activation, callbacks and teardown.
-Effects must expose one stereo input and one stereo output. Paired ports
-share sample memory. Otherwise the host copies inputs into prepared scratch
-space. Latency is queried at activation and reset uses the core CLAP callback.
+Uses `clack-host` and `clack-extensions` `0.2.0` and `clap-sys` `0.5.0` for the
+stereo buffer descriptors. Each instance has a dedicated control thread for
+initialization, activation, callbacks, native Win32 GUI (`clap/editor.rs`), and
+teardown. Effects must expose one stereo input and one stereo output (no
+sidechain support yet). Paired ports share sample memory; otherwise the host
+copies inputs into prepared scratch space. Latency is queried at activation and
+reset uses the core CLAP callback.
 
-Both formats expose parameter snapshots at load time. Dynamic restarts,
-automation, MIDI and native windows are outside this phase.
+## Effect Filtering & Settings
+
+- **Scanner filtering (`Settings::scan()`)**: Discovery keeps audio effects only.
+  VST3 classes are read via `IPluginFactory2::getClassInfo2` and retained only
+  when `subCategories` contains the case-insensitive `|`-delimited token `"Fx"`
+  (`src/vst3/module.rs::effect_classes`; classes/modules without
+  `IPluginFactory2` or failing `getClassInfo2` are skipped). CLAP descriptors are
+  retained only when `features` contains `"audio-effect"` case-insensitively
+  (`src/scan.rs`). Explicit-path loading (`Vst3Plugin::load`,
+  `ClapPlugin::load`, `scan::inspect` used by preset fallback and `Locate`)
+  remains unfiltered.
+- **Safe & atomic `settings.json` (`src/scan.rs`)**: `plugin_search_paths` uses
+  `#[serde(default)]`, `Settings::read()` logs a warning to `stderr` and falls
+  back to `Settings::default()` on corrupt JSON, and `Settings::save()` writes
+  atomically via a unique temp file + `sync_all()` + `fs::rename()`.
+
+## Known Limitations
+
+- **Legacy VST3 factories**: Modules lacking `IPluginFactory2` are skipped by
+  `Settings::scan()` because `subCategories` cannot be checked for `Fx`.
+- **Not yet implemented**: Host automation lanes, MIDI note/CC routing to plugins,
+  and dynamic plugin sample-rate restarts without rebuilding the chain.
+- **Ignored hardware/commercial tests**: `pro_q_editor_state_reaches_playback`,
+  `pro_q_live_gain`, and `pro_q_sidechain` require `ASTRAL_PRO_Q4` pointing to a
+  trusted Pro-Q 4 `.vst3`.

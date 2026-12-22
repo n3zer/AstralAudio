@@ -48,6 +48,22 @@ Because `Virtual Mic` writes post-fader audio from the real `Output` bus, toggli
 
 Changing between **Follow Monitor** and **Independent** updates only that output's shadow bus mute flag in place—no stream restart or plugin interruption.
 
+### Route a Sidechain Key to a VST3 Effect (`SC`)
+
+1. Make sure **Settings → Sandbox VST3 (experimental)** is off when loading the insert (sandboxed VST3 inserts do not support sidechain yet).
+2. Insert an in-process VST3 effect that exposes a stereo or mono `kAux` input bus (e.g., a dynamic EQ or compressor).
+3. On the insert row, use the compact **SC** dropdown to choose another channel as the post-fader key source (or **None** to disconnect and fall back to silent key input).
+4. Cycles are rejected automatically—self-loops, mutual sidechain loops, and cycles combining ordinary sends with sidechains return an error and roll back.
+5. Deleting the source channel or removing the insert slot cleans up the sidechain binding automatically; moving a slot shifts/carries its binding and rolls back if it would introduce a cycle.
+
+### Use Experimental VST3 Process Isolation (`Sandbox VST3`)
+
+1. Build or deploy `astral-vst-host.exe` in the **same folder** as `astral-app.exe`.
+2. Toggle **Settings → Sandbox VST3 (experimental)** (persisted as `sandbox_vst3` in `app_state.json`; default `false`).
+3. Only **newly loaded** VST3 inserts use worker processes; CLAP inserts and already-loaded in-process inserts remain untouched.
+4. Click the plugin name while the engine is running to toggle its standalone Win32 editor window (no `SetParent` embedding). Note: sidechain (`SC`) is unavailable on sandboxed inserts.
+5. If a worker crashes or hangs, audio bypasses dry immediately and the slot displays a **Crashed** badge with a **Reload** button (also in the right-click menu). Reloading restarts the worker with the last-known-good cached state while keeping neighboring plugins' live DSP state intact.
+
 ### Everyday Mixer Shortcuts & Controls
 
 - **Rename**: Click a strip's name to edit inline (`Enter` saves, `Esc` cancels).
@@ -87,30 +103,31 @@ Transient per-app endpoint overrides are reset only during clean exit (`Quit` in
 `AstralAudioVad` provides 8 cable slots (`Cable 1`–`Cable 8`). Each slot supports **one** render owner (`IN` strip, manual or auto-pooled) and **one** capture owner (`BUS` or `OUT` strip).
 - **Fix**: Clear unused app sources, turn off unused manual `Playback In` / `Virtual Mic` bindings, or combine multiple sources onto one bus/output using mixer sends instead of assigning a separate cable per strip.
 
-### VST3 / CLAP Instruments Appear in the Plugin Browser
+### Sandboxed VST3 Fails to Load or `SC` Sidechain Selector Is Hidden
 
-Plugin discovery currently accepts all VST3 `"Audio Module Class"` entries (`crates/astral-plugin-host/src/vst3/module.rs`) and all CLAP descriptors with an ID and name (`crates/astral-plugin-host/src/scan.rs`), without filtering out instrument subcategories/features. Because AstralAudio has no MIDI-to-plugin instrument path and requires stereo-in/stereo-out effects, inserting an instrument may fail layout negotiation (`Expected stereo main input and output` / `Expected one stereo input and one stereo output`) or output silence.
-- **Fix**: Insert audio effect plugins only. Use **Settings → Save & Rescan** only on trusted plugin directories.
+- If a slot displays `Load failed` mentioning `astral-vst-host.exe`, ensure `astral-vst-host.exe` is built and placed in the exact same folder as `astral-app.exe` (or disable **Settings → Sandbox VST3 (experimental)**).
+- Sandboxed VST3 inserts run stereo main I/O only—`SC` is hidden on them and `Action::SetInsertSidechain` rejects them. Load the insert in-process if you need `kAux` sidechain input.
+- If the engine is stopped while **Sandbox VST3 (experimental)** is on, opening a VST3 editor returns `"Start the engine to open a sandbox editor"`.
+
+### Second GUI Instance Exits Immediately
+
+GUI launches (no arguments, `--minimized`, or `--tray`) acquire the Windows named mutex `Local\AstralAudio_SingleInstance` before opening SHM or config files. If another `astral-app` GUI instance is already running, the second process prints `AstralAudio is already running.` to `stderr` and exits cleanly with code `0`. CLI modes (`--list-plugins`, `--test-plugin`, `--passthrough`, `--load-chain`, `--smoke`, `--help`) bypass this lock.
+- **Fix**: Open the existing instance from the system tray icon (or quit it before launching again).
 
 ### Plugin Editor Blocks Other Actions or Only One Editor Opens
 
-Only one native plugin editor can be open at a time (`An editor is already open`). While an editor is open, actions that mutate channels, plugins, devices, app sources, files, scans, saves, or stop the engine are blocked (`Close the plugin editor to finish applying its state first`). Deleting the edited channel itself closes the edit guard.
+Only one **in-process** native plugin editor can be open at a time (`An editor is already open`). While an in-process editor is open, actions that mutate channels, plugins, devices, app sources, files, scans, saves, or stop the engine are blocked (`Close the plugin editor to finish applying its state first`). Deleting the edited channel itself closes the edit guard. Sandboxed VST3 editors run in their own worker processes and toggle independently via `OpenEditor`/`CloseEditor` (one editor per worker).
 - **Fix**: Close the open plugin editor window so captured state is committed back to the slot and flushed to `last_session.json`.
 
-### Hot-Swap Shows an Error Banner Even Though the New App Routed
+### Hot-Swap Shows a Cleanup Warning After Routing the New App
 
-If replacing App A with App B succeeds in routing App B and binding the cable, but clearing App A's old Windows endpoint override fails (for example, App A rotated PIDs and exited), `Action::AppSource` still keeps App B assigned on the cable and returns the cleanup error message.
-- **Fix**: Check Windows **Volume mixer** if App A is still running, or ignore the warning if App A has already exited.
+If replacing App A with App B succeeds in routing App B and binding the cable, but clearing App A's old Windows endpoint override fails (for example, App A rotated PIDs and exited), `Action::AppSource` keeps App B cleanly tracked on the cable, logs `[app-pool] Warning: <App> is routed to Cable <N>, but cleanup of the previous app failed: <msg>` to `stderr`, and surfaces that warning in the UI.
+- **Fix**: Check Windows **Volume mixer** if App A is still running, or dismiss the warning if App A has already exited.
 
-### `settings.json` Corruption Prevents Launch
+### Missing VST3 Plugin in Scanner
 
-Unlike `app_state.json`, `bindings.json`, and `last_session.json` (which fall back cleanly to defaults), a corrupt `settings.json` or one missing `plugin_search_paths` causes startup to exit with an error.
-- **Fix**: Repair or delete `%APPDATA%\AstralAudio\settings.json` and relaunch.
-
-### Bindings Shift After Reordering or Deleting Strips
-
-`bindings.json` stores 0-based channel/send/insert array indices rather than stable channel IDs. Dragging a strip left/right or adding/deleting earlier strips/sends/inserts changes what existing bindings target.
-- **Fix**: Re-bind affected controls via right-click (or **Settings → Bindings → Clear All** and re-learn) after rearranging your layout.
+`Settings::scan()` includes only audio effects: VST3 classes must expose `IPluginFactory2::getClassInfo2` with a case-insensitive `|`-delimited `Fx` token in `subCategories`, and CLAP descriptors must include `"audio-effect"` (case-insensitive) in `features`. Legacy VST3 plugins lacking `IPluginFactory2` are skipped by the scanner.
+- **Note**: Explicit-path loading (`--test-plugin`, `--load-chain`, saved session presets, and **Locate**) remains unfiltered.
 
 ### Driver Fails to Load / `Test signing is inactive` / `0x800b0109` (`CERT_E_UNTRUSTEDROOT`)
 
@@ -127,6 +144,7 @@ Unlike `app_state.json`, `bindings.json`, and `last_session.json` (which fall ba
 
 - Check the footer **XRuns +N** readout (click **Reset** to clear the baseline delta) and **Settings → Virtual cables** table for per-cable `Active flags` (`1` render, `2` capture, `3` both), `Render heartbeat` (advances on render calls only), and raw `XRuns`.
 - Note that `xrun_count` is measured inside the driver and can reflect VM scheduling jitter or WASAPI contention as well as load.
+- On the host side, [crates/astral-io/src/live/cables.rs](../crates/astral-io/src/live/cables.rs) primes capture rings once at startup (960 frames, no steady-state re-priming), runs occupancy-based ASRC (target 960 frames, 250 ms smoothing, `±1,000 ppm`), and counts local post-resampling drops in `LiveStream::discarded_capture_frames()`. If dropouts persist under heavy VM/timer jitter, note that the driver's WaveRT capture path (`driver/sysvad/SimpleAudioSample/Source/Main/minwavertstream.cpp`) still overwrites a 2-slot double-buffered packet record when multiple periods elapse between `GetReadPacket` calls (`skipped` / ETW `AstralGap`), and `WriteBytes` skips ahead to the last DMA revolution when `ByteDisplacement > m_ulDmaBufferSize`.
 - For kernel diagnostics in an isolated VM, run Sysinternals DebugView as Administrator with **Capture Kernel** and **Enable Verbose Kernel Output**, filtering for `AstralAudio:` (optionally setting `IHVDRIVER` = `0x9` under `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Debug Print Filter` and rebooting).
 - Per-app routing also logs `[app-audio]` and `[app-pool]` status lines (including HRESULTs) to `stderr` when launched from a terminal.
 - If a secondary hardware output disconnects while running, AstralAudio marks it offline (`output_missing`), silences its feed, and emits `"Output device disconnected"` without stopping the rest of the mixer.

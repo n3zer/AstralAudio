@@ -90,6 +90,12 @@ fn string(bytes: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn is_fx_subcategory(sub_categories: &str) -> bool {
+    sub_categories
+        .split('|')
+        .any(|token| token.eq_ignore_ascii_case("Fx"))
+}
+
 fn uid(mut id: TUID) -> String {
     // Windows stores the first three GUID fields in little-endian order.
     if cfg!(windows) {
@@ -181,6 +187,45 @@ impl Module {
         }
     }
 
+    pub fn effect_classes(&self) -> Vec<(TUID, PluginInfo)> {
+        // Scanner discovery requires IPluginFactory2 to read subCategories;
+        // explicit loading still uses unfiltered classes().
+        unsafe {
+            let Some(factory2) = self.factory.cast::<IPluginFactory2>() else {
+                return Vec::new();
+            };
+            let mut factory: PFactoryInfo = std::mem::zeroed();
+            self.factory.getFactoryInfo(&mut factory);
+            let fallback_vendor = string(&factory.vendor);
+            (0..self.factory.countClasses())
+                .filter_map(|i| {
+                    let mut class: PClassInfo2 = std::mem::zeroed();
+                    if factory2.getClassInfo2(i, &mut class) != kResultOk
+                        || string(&class.category) != "Audio Module Class"
+                        || !is_fx_subcategory(&string(&class.subCategories))
+                    {
+                        return None;
+                    }
+                    let vendor = string(&class.vendor);
+                    Some((
+                        class.cid,
+                        PluginInfo {
+                            format: PluginFormat::Vst3,
+                            path: self.path.clone(),
+                            id: uid(class.cid),
+                            name: string(&class.name),
+                            vendor: if vendor.is_empty() {
+                                fallback_vendor.clone()
+                            } else {
+                                vendor
+                            },
+                        },
+                    ))
+                })
+                .collect()
+        }
+    }
+
     pub fn create<I: Interface>(&self, cid: &TUID) -> Result<ComPtr<I>> {
         let mut obj = ptr::null_mut::<c_void>();
         // Success transfers a single owned reference of the requested IID.
@@ -237,6 +282,15 @@ unsafe fn enter_bundle(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filters_vst3_fx_subcategories() {
+        for sub in ["Fx", "Fx|EQ", "Fx|Dynamics", "Instrument|Fx", "fx|eq"] {
+            assert!(super::is_fx_subcategory(sub), "expected keep for {sub:?}");
+        }
+        for sub in ["Instrument", "Instrument|Synth", "", "FxGenerator"] {
+            assert!(!super::is_fx_subcategory(sub), "expected skip for {sub:?}");
+        }
+    }
     #[test]
     fn class_id_uses_portable_sdk_order() {
         assert_eq!(

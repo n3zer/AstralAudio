@@ -1,0 +1,82 @@
+# astral-vst-host
+
+Optional out-of-process VST3 worker crate (library + `astral-vst-host.exe`
+binary) used when **Settings → Sandbox VST3 (experimental)** is enabled in
+`astral-app` (`sandbox_vst3` in `app_state.json`, default `false`).
+
+> [!NOTE]
+> This is **process isolation** for crash/hang resilience, **not** an OS
+> security sandbox. Workers run with normal user privileges and load native
+> VST3 binaries directly. Only use trusted plugins.
+
+## Deployment
+
+Build both binaries together and keep `astral-vst-host.exe` in the **same
+directory** as `astral-app.exe`:
+
+```powershell
+cargo build --release -p astral-app -p astral-vst-host
+```
+
+`astral-app` launches the worker automatically via
+`current_exe().with_file_name("astral-vst-host.exe")`:
+
+```text
+astral-vst-host --pipe \\.\pipe\<name>
+```
+
+CLAP inserts and already-loaded in-process VST3 inserts are unaffected by this
+setting.
+
+## Architecture
+
+- **Control plane (`src/protocol.rs`, `src/client.rs`, `src/main.rs`)**:
+  Length-prefixed JSON frames (max `16 MiB`) over a local Named Pipe
+  (`\\.\pipe\astral-vst-<pid>-<seq>`, `first_pipe_instance(true)`,
+  `reject_remote_clients(true)`), spawned with `CREATE_NO_WINDOW`. `Client`
+  drives a single-threaded Tokio runtime on a dedicated `"vst-control"` thread.
+- **Audio transport (`src/shm.rs`)**:
+  Single-flight stereo shared memory (`Local\AstralVstShm_<pid>_<seq>`, magic
+  `b"AVST"`, version `2`) with a `256`-slot SPSC parameter-edit ring
+  (`ParamChange { id: u32, value: f64 }`) and 4 preallocated stereo float32
+  planes (2 input + 2 output). Supports both Win32 auto-reset events
+  (`AudioClient::create()`) and counter-only polling
+  (`AudioClient::create_polling()`). `Insert::load()` currently selects polling
+  mode to avoid OS millisecond timer tick rounding (worker idles with a `100 µs`
+  sleep when no block is pending).
+- **Bounded timeout & dry bypass (`src/insert.rs`)**:
+  `Insert::process` uses a `4 ms` timeout further clamped to `75%` of the
+  current block duration (`4.0 ms` at 256 frames / 48 kHz). Any timeout, stale
+  completion, fault, or non-`Ready` state falls back immediately to dry
+  passthrough and increments `bypass_count()`. Measured round-trip overhead at
+  48 kHz / 256 frames is `~5.8 µs` median / `~10.2 µs` P99 (local debug
+  `tests/audio.rs::round_trip`: `4.7 µs` median / `8.3 µs` P95 / `12.4 µs` P99,
+  0 bypasses).
+- **Crash/hang detection, state caching & reload (`src/insert.rs`)**:
+  The supervisor polls every `100 ms` for process exit, `probe.faulted()`, and
+  stuck `request_seq` (`> 2 s`). Last-known-good `Vst3State` is cached on load,
+  `SetState`, editor close, and periodic `GetState` polling (`2 s`, or `300 ms`
+  after `SetParam`). In `astral-app`, crashed slots display a **Crashed** badge
+  and **Reload** button that restarts the worker with cached state while
+  preserving neighboring inserts' DSP state (`crates/astral-app/src/console/recovery.rs`).
+- **Standalone editors (`src/audio.rs`)**:
+  `OpenEditor` spawns a `"vst-editor"` thread running `Vst3Editor::run_with_close`
+  in its own standalone Win32 window (no `SetParent` embedding). The worker
+  permits one editor per worker and returns final `Vst3State` on close.
+
+## Tests
+
+```powershell
+cargo test -p astral-vst-host
+```
+
+Ignored tests requiring `ASTRAL_PRO_Q4` pointing to a trusted Pro-Q 4 `.vst3`:
+- `cargo test -p astral-vst-host --test worker sandbox_pro_q_insert -- --ignored --nocapture`
+- `cargo test -p astral-vst-host --test worker crash_and_reload -- --ignored --nocapture`
+- `cargo test -p astral-vst-host --test worker pro_q_state -- --ignored --nocapture`
+
+## Known Limitations
+
+- **No sidechain (`kAux`) transport**: SHM v2 carries only stereo main input/output
+  planes; sidechain routing requires an in-process VST3 insert.
+- **No OS sandboxing**: Provides crash/hang isolation only, not security containment.

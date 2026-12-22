@@ -1,6 +1,6 @@
 # Configuration Reference
 
-All persistent files are UTF-8 JSON written atomically via temp-file + `sync_all` + rename (except `settings.json` and `SessionPreset::save`/`ChainPreset::save` in `astral-plugin-host`, which write directly with `fs::write`).
+All persistent files are UTF-8 JSON written atomically via temp-file + `sync_all` + rename (except `SessionPreset::save`/`ChainPreset::save` in `astral-plugin-host`, which write directly with `fs::write`).
 
 ## File Locations on Disk
 
@@ -11,8 +11,8 @@ Base config directory (`Settings::config_dir()` in [crates/astral-plugin-host/sr
 
 | File / Directory | Purpose | Written by | Missing / corrupt fallback |
 | --- | --- | --- | --- |
-| `app_state.json` | Global runtime preferences (`monitor_enabled`, `start_engine_on_launch`) | `AppState::save` (atomic) | Falls back to defaults (`true`, `true`) on missing, corrupt, or unreadable file. Missing fields default to `true`. |
-| `settings.json` | Plugin search paths, safety limiter, active scene, autostart mirror | `Settings::save` (`fs::write`) | **Missing** → `Settings::default()`. **Corrupt JSON or missing `plugin_search_paths`** → startup error (`mixer::run` fails). |
+| `app_state.json` | Global runtime preferences (`sandbox_vst3`, `monitor_enabled`, `start_engine_on_launch`) | `AppState::save` (atomic) | Falls back to defaults (`false`, `true`, `true`) on missing, corrupt, or unreadable file. Missing `sandbox_vst3` defaults to `false`; missing monitor/launch flags default to `true`. |
+| `settings.json` | Plugin search paths, safety limiter, active scene, autostart mirror | `Settings::save` (atomic temp-file + `sync_all` + rename) | Missing → `Settings::default()`. Missing `plugin_search_paths` defaults to `[]`. Corrupt/invalid JSON logs a warning to `stderr` and falls back to `Settings::default()`. |
 | `last_session.json` | Auto-saved mixer session (debounced `600 ms`, flushed on exit/scene load/editor close) | `write_atomic` via `encode_session_without_auto_cables` | Missing or corrupt/invalid → falls back to `initial()` default session (`Input`, `Bus 1`, `Master`) with stderr log. |
 | `scenes/<Name>.json` | Named mixer scenes shown in the **Scenes** sidebar tab and tray menu | `scenes::save_scene` (atomic) | Invalid/corrupt scene returns an error when loaded; missing active scene clears `settings.active_scene` at startup. |
 | `bindings.json` | Selected MIDI input device, global hotkeys, and MIDI CC/Note bindings | `BindingsStore::save` (atomic) | Missing or corrupt JSON → falls back to `BindingsStore::default()` (`midi_input: null`, `bindings: []`). |
@@ -29,6 +29,7 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| `sandbox_vst3` | `bool` | `false` | **Settings → Sandbox VST3 (experimental)**. Runs newly loaded VST3 inserts in separate `astral-vst-host.exe` worker processes (must sit beside `astral-app.exe`). Does not affect CLAP or already-loaded in-process inserts. |
 | `monitor_enabled` | `bool` | `true` | Global **Monitor** toggle. When `false`, shadow physical outputs with `follow_monitor: true` are muted. Virtual cables and `Independent` outputs stay live. |
 | `start_engine_on_launch` | `bool` | `true` | Automatically start the audio engine and virtual cables when `astral-app` launches (even when `monitor_enabled` is `false`). |
 
@@ -36,12 +37,13 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
 
 ```json
 {
+  "sandbox_vst3": false,
   "monitor_enabled": true,
   "start_engine_on_launch": true
 }
 ```
 
-Fallback: any missing field defaults to `true`; corrupt JSON falls back to `{ "monitor_enabled": true, "start_engine_on_launch": true }`.
+Fallback: missing `sandbox_vst3` defaults to `false`, missing `monitor_enabled` / `start_engine_on_launch` default to `true`, and corrupt JSON falls back to `{ "sandbox_vst3": false, "monitor_enabled": true, "start_engine_on_launch": true }`.
 
 ---
 
@@ -51,7 +53,7 @@ Defined in `Settings` ([crates/astral-plugin-host/src/scan.rs](../crates/astral-
 
 | Field | Type | Default | Required? | Description |
 | --- | --- | --- | --- | --- |
-| `plugin_search_paths` | `string[]` | `[]` | **Yes** (no `#[serde(default)]`) | Extra directories to scan in addition to system defaults (`%COMMONPROGRAMFILES%\{CLAP,VST3}` and `%LOCALAPPDATA%\Programs\Common\{VST3,CLAP}`). Only additions are persisted. |
+| `plugin_search_paths` | `string[]` | `[]` | No (`#[serde(default)]`) | Extra directories to scan in addition to system defaults (`%COMMONPROGRAMFILES%\{CLAP,VST3}` and `%LOCALAPPDATA%\Programs\Common\{VST3,CLAP}`). Only additions are persisted. |
 | `start_with_windows` | `bool` | `false` | No | Mirror written when toggling **Launch on Windows startup**. At runtime, `snapshot().start_with_windows` reads the live Windows `HKCU\...\Run` registry value instead. |
 | `safety_limiter` | `bool` | `true` | No | Enables the `-0.3 dBFS` soft-knee limiter and NaN/Inf zeroing on all `Output` buses. |
 | `active_scene` | `string \| null` | `null` (omitted when `null`) | No | Display name of the currently active scene under `scenes/`. Cleared on startup if the file no longer exists, on full session file load (`Action::File`), or when deleting the active scene. |
@@ -70,8 +72,8 @@ Defined in `Settings` ([crates/astral-plugin-host/src/scan.rs](../crates/astral-
 }
 ```
 
-> [!WARNING]
-> Because `plugin_search_paths` has no `#[serde(default)]` and `Settings::read()` only falls back on `NotFound`, invalid JSON or omitting `plugin_search_paths` in `settings.json` prevents `astral-app` from launching until fixed or deleted.
+> [!NOTE]
+> `Settings::read()` falls back to `Settings::default()` on missing files, and logs a warning to `stderr` (`Failed to load settings (...): <err>; using defaults`) before falling back on corrupt/invalid JSON. `Settings::save()` writes atomically via a unique temp file (`tmp.<pid>.<stamp>.<seq>`), `sync_all()`, and `fs::rename()`.
 
 ---
 
@@ -146,6 +148,7 @@ Each `PresetSlot`:
 | `state` | `string \| null` (base64) | **CLAP only** (omitted if `None`) | Opaque base64-encoded CLAP state blob. Must be absent/`null` for VST3. |
 | `component_state` | `string \| null` (base64) | **VST3 only** (omitted if `None`) | Opaque base64-encoded VST3 `IComponent` state blob. Must be absent/`null` for CLAP. |
 | `controller_state` | `string \| null` (base64) | **VST3 only** (omitted if `None`) | Optional base64-encoded VST3 `IEditController` state blob (separate controllers). Requires `component_state` to be present. |
+| `sidechain_source` | `u32 \| null` | Optional (omitted if `None`; defaults to `null` on load) | Extended by `astral-app` (`console.rs`, not `astral-plugin-host::PresetSlot`): stable channel `id` feeding this insert's auxiliary (`kAux`) sidechain key post-fader. Backward-compatible with older presets that omit it; dropped on load if the referenced channel ID does not exist. |
 
 ### How Transient App-Routing State Is Excluded
 
@@ -256,26 +259,27 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| `schema_version` | `u32` | `2` (new/empty); `1` on deserialize if absent with non-empty `bindings` | Version `2` stores stable `ChannelPreset::id` (`u32`) values for channel-scoped targets. Legacy v1 files are upgraded automatically on load via `BindingsStore::migrate_to_channel_ids(&session.channels)` and re-saved as v2 (out-of-range legacy indices are dropped). |
 | `midi_input` | `string \| null` | `null` | `null` opens all available WinMM MIDI input devices; `""` disables MIDI input; any other string opens only the exact matching device name. |
 | `bindings` | `Binding[]` | `[]` | List of `{ target, trigger }` mappings. Only one trigger per target is kept when saved via the UI. |
 
 ### `target` (`BindingTarget`, externally tagged serde enum)
 
-> [!IMPORTANT]
-> Channel, send, and insert bindings reference **0-based visual array indices** (`usize`), not stable channel `id`s. Reordering strips or inserting/deleting earlier channels/sends/inserts shifts what an existing binding controls.
+> [!NOTE]
+> Channel-scoped targets store stable `channel_id` (`u32`) values rather than visual array indices, so reordering or deleting other strips does not shift bindings. Deleted/missing channels resolve safely to `None` (no-op) and display as `Missing ch #<id>` in the UI. Send and insert sub-indices within a channel remain 0-based `usize` positions.
 
 - `"ToggleMonitor"`
 - `"ToggleSafetyLimiter"`
 - `{ "LoadScene": "<scene name>" }`
-- `{ "ChannelMute": <ch_index> }`
-- `{ "ChannelSolo": <ch_index> }` (ignored on `Output` channels)
-- `{ "ChannelFxBypass": <ch_index> }`
-- `{ "ChannelFader": <ch_index> }` (MIDI CC only: quadratic taper `(v / 127)^2 * 2.0`)
-- `{ "ChannelPan": <ch_index> }` (MIDI CC only: `-1.0..=1.0`, center detent `0.0` at `64`)
-- `{ "SendMute": [<ch_index>, <send_index>] }`
-- `{ "SendLevel": [<ch_index>, <send_index>] }` (MIDI CC only)
-- `{ "InsertBypass": [<ch_index>, <slot_index>] }`
-- `{ "InsertWet": [<ch_index>, <slot_index>] }` (MIDI CC only: linear `v / 127`)
+- `{ "ChannelMute": <channel_id> }`
+- `{ "ChannelSolo": <channel_id> }` (ignored on `Output` channels)
+- `{ "ChannelFxBypass": <channel_id> }`
+- `{ "ChannelFader": <channel_id> }` (MIDI CC only: quadratic taper `(v / 127)^2 * 2.0`)
+- `{ "ChannelPan": <channel_id> }` (MIDI CC only: `-1.0..=1.0`, center detent `0.0` at `64`)
+- `{ "SendMute": [<channel_id>, <send_index>] }`
+- `{ "SendLevel": [<channel_id>, <send_index>] }` (MIDI CC only)
+- `{ "InsertBypass": [<channel_id>, <slot_index>] }`
+- `{ "InsertWet": [<channel_id>, <slot_index>] }` (MIDI CC only: linear `v / 127`)
 
 ### `trigger` (`BindingTrigger`)
 
@@ -290,6 +294,7 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 
 ```json
 {
+  "schema_version": 2,
   "midi_input": null,
   "bindings": [
     {
@@ -303,7 +308,7 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
       }
     },
     {
-      "target": { "ChannelFader": 0 },
+      "target": { "ChannelFader": 1 },
       "trigger": {
         "Midi": {
           "device": null,

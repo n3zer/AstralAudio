@@ -15,7 +15,17 @@ pub struct PluginInfo {
     pub vendor: String,
 }
 
+fn is_audio_effect<'a>(features: impl IntoIterator<Item = &'a str>) -> bool {
+    features
+        .into_iter()
+        .any(|feature| feature.eq_ignore_ascii_case("audio-effect"))
+}
+
 pub(crate) fn open(path: &Path) -> Result<(PluginEntry, Vec<PluginInfo>), ClapError> {
+    open_filtered(path, false)
+}
+
+fn open_filtered(path: &Path, fx_only: bool) -> Result<(PluginEntry, Vec<PluginInfo>), ClapError> {
     let path = fs::canonicalize(path)?;
     // Native code boundary. Only scan trusted installations conforming to the CLAP ABI.
     let entry = unsafe { PluginEntry::load(&path) }.map_err(|e| ClapError::Load(e.to_string()))?;
@@ -24,6 +34,7 @@ pub(crate) fn open(path: &Path) -> Result<(PluginEntry, Vec<PluginInfo>), ClapEr
         .ok_or(ClapError::Missing)?;
     let plugins = factory
         .plugin_descriptors()
+        .filter(|desc| !fx_only || is_audio_effect(desc.features().filter_map(|f| f.to_str().ok())))
         .filter_map(|desc| {
             Some(PluginInfo {
                 format: PluginFormat::Clap,
@@ -73,6 +84,7 @@ fn default_true() -> bool {
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 pub struct Settings {
     // Store only additions so relocating the config doesn't freeze system paths.
+    #[serde(default)]
     pub plugin_search_paths: Vec<PathBuf>,
     #[serde(default)]
     pub start_with_windows: bool,
@@ -110,9 +122,19 @@ impl Settings {
         Ok(Self::config_dir()?.join("settings.json"))
     }
     pub fn read() -> std::io::Result<Self> {
-        match Self::load(&Self::path()?) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            other => other,
+        Ok(Self::read_from(&Self::path()?))
+    }
+    fn read_from(path: &Path) -> Self {
+        match Self::load(path) {
+            Ok(settings) => settings,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                eprintln!(
+                    "Failed to load settings ({}): {e}; using defaults",
+                    path.display()
+                );
+                Self::default()
+            }
         }
     }
     pub fn persist(&self) -> std::io::Result<()> {
@@ -122,17 +144,41 @@ impl Settings {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::{
+            io::Write,
+            sync::atomic::{AtomicU64, Ordering},
+        };
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, serde_json::to_vec_pretty(self)?)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = path.with_extension(format!(
+            "tmp.{}.{stamp}.{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let result = (|| {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
     pub fn scan(&self) -> Vec<PluginInfo> {
         let mut files = BTreeSet::new();
         for root in default_paths().iter().chain(&self.plugin_search_paths) {
             discover(root, &mut files);
         }
-        index(files.into_iter().flat_map(inspect))
+        index(files.into_iter().flat_map(inspect_effects))
     }
 }
 
@@ -181,6 +227,15 @@ pub fn inspect(path: PathBuf) -> Vec<PluginInfo> {
     .unwrap_or_default()
 }
 
+fn inspect_effects(path: PathBuf) -> Vec<PluginInfo> {
+    match PluginFormat::from_path(&path) {
+        Some(PluginFormat::Clap) => open_filtered(&path, true).ok().map(|(_, plugins)| plugins),
+        Some(PluginFormat::Vst3) => vst3::inspect_effects(path).ok(),
+        None => None,
+    }
+    .unwrap_or_default()
+}
+
 pub fn normalize(name: &str) -> String {
     name.split_whitespace()
         .collect::<Vec<_>>()
@@ -202,6 +257,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn filters_clap_audio_effect_features() {
+        assert!(is_audio_effect(["audio-effect", "equalizer"]));
+        assert!(is_audio_effect(["Audio-Effect"]));
+        assert!(!is_audio_effect(["instrument", "synthesizer"]));
+        assert!(!is_audio_effect(std::iter::empty()));
+    }
+
+    #[test]
     fn settings_and_index() -> std::io::Result<()> {
         let path = env::temp_dir().join(format!("settings-{}.json", std::process::id()));
         let settings = Settings {
@@ -218,7 +281,25 @@ mod tests {
         let restored = Settings::load(&path)?;
         assert!(restored.safety_limiter);
         assert_eq!(restored.active_scene, None);
-        fs::remove_file(path)?;
+        // Missing `plugin_search_paths` defaults to empty vec cleanly.
+        fs::write(&path, r#"{ "safety_limiter": false }"#)?;
+        let missing_paths = Settings::read_from(&path);
+        assert!(missing_paths.plugin_search_paths.is_empty());
+        assert!(!missing_paths.safety_limiter);
+        // Corrupt JSON falls back to defaults without failing startup.
+        fs::write(&path, b"{not json")?;
+        assert_eq!(Settings::read_from(&path), Settings::default());
+        fs::remove_file(&path)?;
+        // Atomic save leaves no leftover temp files in the directory.
+        let dir = env::temp_dir().join(format!("astral-settings-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let atomic_path = dir.join("settings.json");
+        settings.save(&atomic_path)?;
+        assert_eq!(Settings::load(&atomic_path)?, settings);
+        let entries: Vec<_> = fs::read_dir(&dir)?.collect::<std::io::Result<_>>()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_name(), "settings.json");
+        fs::remove_dir_all(&dir)?;
         let plugin = PluginInfo {
             format: PluginFormat::Clap,
             id: "a".into(),
