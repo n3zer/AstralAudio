@@ -430,6 +430,8 @@ fn duplex_mix_mic_fanout_and_isolated_toggle() -> Result<(), Box<dyn std::error:
     let (mut tx, rx) = RingBuffer::new(16);
     let mut playback = Playback {
         cables,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 4],
         graph,
         captures: vec![CaptureSlot {
             rx,

@@ -44,3 +44,4 @@ export const Settings2 = icon(
 export const RefreshCw = icon(
   "M21 12a9 9 0 0 1-15.4 6.4L3 16M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M3 21v-5h5",
 );
+export const Play = icon("M6 4l14 8-14 8z");

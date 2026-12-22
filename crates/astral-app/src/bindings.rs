@@ -1,7 +1,12 @@
 use crate::console::write_atomic;
+use astral_io::cues::BuiltInCue;
 use astral_plugin_host::preset::ChannelPreset;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub const BINDINGS_SCHEMA_VERSION: u32 = 2;
 
@@ -50,9 +55,17 @@ pub enum BindingTrigger {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BindingCue {
+    BuiltIn(BuiltInCue),
+    Custom(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     pub target: BindingTarget,
     pub trigger: BindingTrigger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<BindingCue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,10 +144,28 @@ impl BindingsStore {
         write_atomic(path, &bytes)
     }
 
-    /// Replace any previous binding for `target` without leaving duplicates.
+    /// Replace any previous binding for `target` without leaving duplicates, preserving any configured cue.
     pub fn set_binding(&mut self, target: BindingTarget, trigger: BindingTrigger) {
+        let cue = self
+            .bindings
+            .iter()
+            .find(|b| b.target == target)
+            .and_then(|b| b.cue.clone());
         self.bindings.retain(|b| b.target != target);
-        self.bindings.push(Binding { target, trigger });
+        self.bindings.push(Binding {
+            target,
+            trigger,
+            cue,
+        });
+    }
+
+    /// Update only the audio cue attached to an existing binding.
+    pub fn set_binding_cue(&mut self, target: &BindingTarget, cue: Option<BindingCue>) -> bool {
+        let Some(binding) = self.bindings.iter_mut().find(|b| &b.target == target) else {
+            return false;
+        };
+        binding.cue = cue;
+        true
     }
 
     pub fn remove_binding(&mut self, target: &BindingTarget) -> bool {

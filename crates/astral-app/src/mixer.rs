@@ -1,5 +1,8 @@
 use crate::{app_pool::*, autostart, bindings::*, console::*, scenes};
-use astral_io::AudioBackend;
+use astral_io::{
+    AudioBackend,
+    cues::{BuiltInCue, DEFAULT_CUE_VOLUME_DB, MAX_CUE_VOLUME_DB, MIN_CUE_VOLUME_DB},
+};
 use astral_plugin_host::{
     PluginInfo,
     preset::*,
@@ -27,7 +30,11 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn default_cue_volume_db() -> f32 {
+    DEFAULT_CUE_VOLUME_DB
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct AppState {
     #[serde(default)]
     sandbox_vst3: bool,
@@ -39,6 +46,10 @@ struct AppState {
     audio_backend: AudioBackend,
     #[serde(default)]
     asio_device: Option<String>,
+    #[serde(default = "default_true")]
+    cues_enabled: bool,
+    #[serde(default = "default_cue_volume_db")]
+    cue_volume_db: f32,
 }
 
 impl Default for AppState {
@@ -49,6 +60,8 @@ impl Default for AppState {
             start_engine_on_launch: true,
             audio_backend: AudioBackend::Wasapi,
             asio_device: None,
+            cues_enabled: true,
+            cue_volume_db: DEFAULT_CUE_VOLUME_DB,
         }
     }
 }
@@ -118,6 +131,10 @@ enum Action {
     AudioBackend {
         backend: AudioBackend,
         asio_device: Option<String>,
+    },
+    CueSettings {
+        enabled: bool,
+        volume_db: f32,
     },
     SandboxVst3(bool),
     StartEngineOnLaunch(bool),
@@ -518,6 +535,8 @@ impl Console {
             "audio_backend": self.app_state.audio_backend,
             "asio_device": self.app_state.asio_device,
             "asio_supported": astral_io::asio_supported(),
+            "cues_enabled": self.app_state.cues_enabled,
+            "cue_volume_db": self.app_state.cue_volume_db,
             "latency": latency,
             "start_with_windows": autostart::is_enabled(),
             "safety_limiter": self.settings.safety_limiter,
@@ -623,6 +642,7 @@ impl Console {
             Action::Monitor
                 | Action::Engine(_)
                 | Action::AudioBackend { .. }
+                | Action::CueSettings { .. }
                 | Action::ReloadInsert(..)
                 | Action::SandboxVst3(_)
                 | Action::StartEngineOnLaunch(_)
@@ -898,6 +918,17 @@ impl Console {
                 let next = !self.app_state.monitor_enabled;
                 self.app_state.monitor_enabled = next;
                 self.audio.set_monitor_enabled(next);
+                self.persist_app_state();
+            }
+            Action::CueSettings { enabled, volume_db } => {
+                let clamped = if volume_db.is_finite() {
+                    volume_db.clamp(MIN_CUE_VOLUME_DB, MAX_CUE_VOLUME_DB)
+                } else {
+                    DEFAULT_CUE_VOLUME_DB
+                };
+                self.app_state.cues_enabled = enabled;
+                self.app_state.cue_volume_db = clamped;
+                self.audio.set_cue_config(enabled, clamped);
                 self.persist_app_state();
             }
             Action::SandboxVst3(enabled) => {
@@ -1240,6 +1271,30 @@ fn configure_midi(app: &AppHandle, selected: Option<&str>) {
         mgr.configure(selected);
     }
 }
+fn resolve_effective_cue(
+    configured: Option<&BindingCue>,
+    toggle_on: Option<bool>,
+) -> Option<BindingCue> {
+    match (configured, toggle_on) {
+        (Some(BindingCue::BuiltIn(BuiltInCue::MuteOn)), Some(false)) => {
+            Some(BindingCue::BuiltIn(BuiltInCue::MuteOff))
+        }
+        (Some(cue), _) => Some(cue.clone()),
+        (None, _) => None,
+    }
+}
+
+fn action_toggle_state(action: &Action) -> Option<bool> {
+    match action {
+        Action::Fader(_, _, _, mute) => Some(*mute),
+        Action::Solo(_, solo) => Some(*solo),
+        Action::ChannelFxBypass(_, bypassed) => Some(*bypassed),
+        Action::Mix(_, _, _, bypassed) => Some(*bypassed),
+        Action::SafetyLimiter(enabled) => Some(*enabled),
+        _ => None,
+    }
+}
+
 fn dispatch_binding_target(app: &AppHandle, target: BindingTarget, value: Option<u8>) {
     if let BindingTarget::LoadScene(name) = target {
         let error = load_scene_and_sync(app, &name).err();
@@ -1259,7 +1314,33 @@ fn dispatch_binding_target(app: &AppHandle, target: BindingTarget, value: Option
         let Some(action) = c.binding_action_for_target(&target, value) else {
             return;
         };
+        let configured_cue = c
+            .bindings
+            .bindings
+            .iter()
+            .find(|b| b.target == target)
+            .and_then(|b| b.cue.clone());
+        let toggle_on = match target {
+            BindingTarget::ToggleMonitor => Some(c.app_state.monitor_enabled),
+            _ => action_toggle_state(&action),
+        };
         let result = c.apply(action).map_err(|e| e.to_string());
+        if result.is_ok()
+            && c.audio.cues_enabled
+            && c.audio.live.is_some()
+            && let Some(cue) = resolve_effective_cue(configured_cue.as_ref(), toggle_on)
+        {
+            let clip = match cue {
+                BindingCue::BuiltIn(b) => Ok(c.audio.cue_cache.built_in(b)),
+                BindingCue::Custom(path) => c.audio.cue_cache.load_custom(&path),
+            };
+            match clip {
+                Ok(clip) => {
+                    let _ = c.audio.trigger_cue(clip);
+                }
+                Err(err) => eprintln!("[cues] Failed to load binding cue: {err}"),
+            }
+        }
         (true, result, c.dirty_since.is_some())
     };
     if !action {
@@ -1366,6 +1447,36 @@ fn set_binding(app: AppHandle, target: BindingTarget, trigger: BindingTrigger) -
     }
     emit_bindings(&app);
     Ok(())
+}
+#[tauri::command]
+fn set_binding_cue(app: AppHandle, target: BindingTarget, cue: Option<BindingCue>) -> Reply {
+    let mut c = locked(&app);
+    if let Some(BindingCue::Custom(ref path)) = cue {
+        c.audio
+            .cue_cache
+            .load_custom(path)
+            .map_err(|e| e.to_string())?;
+    }
+    if !c.bindings.set_binding_cue(&target, cue) {
+        return Err("Binding not found".into());
+    }
+    c.persist_bindings();
+    drop(c);
+    emit_bindings(&app);
+    Ok(())
+}
+#[tauri::command]
+fn preview_cue(app: AppHandle, cue: BindingCue) -> Reply {
+    let mut c = locked(&app);
+    let clip = match cue {
+        BindingCue::BuiltIn(b) => c.audio.cue_cache.built_in(b),
+        BindingCue::Custom(path) => c
+            .audio
+            .cue_cache
+            .load_custom(&path)
+            .map_err(|e| e.to_string())?,
+    };
+    c.audio.trigger_cue(clip).map_err(|e| e.to_string())
 }
 #[tauri::command]
 fn remove_binding(app: AppHandle, target: BindingTarget) -> Reply {
@@ -1833,6 +1944,7 @@ async fn choose(kind: String) -> Option<PathBuf> {
         }
         "load" => preset().pick_file().await,
         "save" => preset().set_file_name("Session.astral").save_file().await,
+        "cue" => dialog.add_filter("WAV audio", &["wav"]).pick_file().await,
         _ => None,
     }?;
     Some(file.path().to_owned())
@@ -1975,7 +2087,10 @@ fn service(app: AppHandle) {
             .audio
             .live
             .as_mut()
-            .map(|l| l.take_failed_outputs())
+            .map(|l| {
+                l.service_cues();
+                l.take_failed_outputs()
+            })
             .unwrap_or_default();
         if !failed.is_empty() {
             let console = &mut *c;
@@ -2097,6 +2212,7 @@ pub fn run(start_minimized: bool) -> Result {
     audio.audio_backend = app_state.audio_backend;
     audio.asio_device = app_state.asio_device.clone();
     audio.safety_limiter = settings.safety_limiter;
+    audio.set_cue_config(app_state.cues_enabled, app_state.cue_volume_db);
     audio.set_monitor_enabled(app_state.monitor_enabled);
     // Start routing and virtual cables automatically regardless of Monitor state.
     let engine_error = if app_state.start_engine_on_launch {
@@ -2179,6 +2295,8 @@ pub fn run(start_minimized: bool) -> Result {
             delete_scene,
             list_bindings,
             set_binding,
+            set_binding_cue,
+            preview_cue,
             remove_binding,
             clear_all_bindings,
             list_midi_inputs,
@@ -3611,6 +3729,8 @@ mod tests {
                 start_engine_on_launch: true,
                 audio_backend: AudioBackend::Wasapi,
                 asio_device: None,
+                cues_enabled: true,
+                cue_volume_db: DEFAULT_CUE_VOLUME_DB,
             }
         );
 
@@ -3625,6 +3745,8 @@ mod tests {
                 start_engine_on_launch: false,
                 audio_backend: AudioBackend::Wasapi,
                 asio_device: None,
+                cues_enabled: true,
+                cue_volume_db: DEFAULT_CUE_VOLUME_DB,
             }
         );
 
@@ -3640,6 +3762,8 @@ mod tests {
                 start_engine_on_launch: true,
                 audio_backend: AudioBackend::Wasapi,
                 asio_device: None,
+                cues_enabled: true,
+                cue_volume_db: DEFAULT_CUE_VOLUME_DB,
             }
         );
 
@@ -3648,6 +3772,62 @@ mod tests {
         c.apply(Action::Engine(false))?;
         assert!(c.engine_error.is_none());
         assert_eq!(c.snapshot()["engine_error"], Value::Null);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cue_settings_and_binding_cue_backwards_compat() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-cues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let state_path = dir.join("app_state.json");
+        let bindings_path = dir.join("bindings.json");
+
+        // Legacy app_state.json without cue fields defaults cleanly.
+        std::fs::write(&state_path, r#"{"monitor_enabled":true}"#)?;
+        let mut c = offline();
+        c.app_state_path = Some(state_path.clone());
+        c.app_state = AppState::load(&state_path);
+        assert!(c.app_state.cues_enabled);
+        assert_eq!(c.app_state.cue_volume_db, DEFAULT_CUE_VOLUME_DB);
+
+        c.apply(Action::CueSettings {
+            enabled: false,
+            volume_db: -24.0,
+        })?;
+        assert!(c.dirty_since.is_none());
+        let saved = AppState::load(&state_path);
+        assert!(!saved.cues_enabled);
+        assert_eq!(saved.cue_volume_db, -24.0);
+        assert_eq!(c.snapshot()["cues_enabled"], false);
+        assert_eq!(c.snapshot()["cue_volume_db"], -24.0);
+
+        // Legacy bindings.json without `cue` parses with `cue: None` and supports updates.
+        std::fs::write(
+            &bindings_path,
+            r#"{"schema_version":2,"bindings":[{"target":{"ChannelMute":1},"trigger":{"Hotkey":{"modifiers":0,"vk_code":77,"label":"M"}}}]}"#,
+        )?;
+        let mut store = BindingsStore::load(&bindings_path);
+        assert_eq!(store.bindings.len(), 1);
+        assert_eq!(store.bindings[0].cue, None);
+        assert!(store.set_binding_cue(
+            &BindingTarget::ChannelMute(1),
+            Some(BindingCue::BuiltIn(BuiltInCue::MuteOn)),
+        ));
+        store.save(&bindings_path)?;
+        let reloaded = BindingsStore::load(&bindings_path);
+        assert_eq!(
+            reloaded.bindings[0].cue,
+            Some(BindingCue::BuiltIn(BuiltInCue::MuteOn))
+        );
+
+        // MuteOn automatically pairs with MuteOff when unmuting.
+        let on = resolve_effective_cue(reloaded.bindings[0].cue.as_ref(), Some(true));
+        let off = resolve_effective_cue(reloaded.bindings[0].cue.as_ref(), Some(false));
+        assert_eq!(on, Some(BindingCue::BuiltIn(BuiltInCue::MuteOn)));
+        assert_eq!(off, Some(BindingCue::BuiltIn(BuiltInCue::MuteOff)));
 
         std::fs::remove_dir_all(&dir)?;
         Ok(())

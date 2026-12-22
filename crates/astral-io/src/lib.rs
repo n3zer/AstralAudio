@@ -1,5 +1,6 @@
 pub mod apps;
 mod backend;
+pub mod cues;
 pub mod default_watch;
 pub mod shm;
 

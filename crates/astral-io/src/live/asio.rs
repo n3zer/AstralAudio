@@ -351,11 +351,14 @@ pub(super) fn start(
         .collect();
     let (mut cables, pool) = cables::pool(block);
     cables.publish(routes, mixer_rate)?;
+    let (cue_ctrl, cue_player) = crate::cues::pair(mixer_rate)?;
     let converter = (device_rate != mixer_rate)
         .then(|| StereoResampler::new(mixer_rate, device_rate))
         .transpose()?;
     let playback = Playback {
         cables: pool,
+        cues: cue_player,
+        cue_scratch: vec![[0.; 2]; block],
         captures,
         feeds,
         graph,
@@ -400,6 +403,7 @@ pub(super) fn start(
             block_size: block as u32,
         }),
         cables,
+        cues: cue_ctrl,
         inputs: input_streams,
         output: OutputDriver::Stream(output_stream),
         sinks: Vec::new(),

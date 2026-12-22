@@ -2,6 +2,7 @@ use crate::chain::{Editor, instantiate};
 use astral_engine::{FxChain, FxSlot, SlotControls, mixer::*};
 use astral_io::{
     AudioBackend,
+    cues::{CueCache, DEFAULT_CUE_VOLUME_DB},
     live::{CableRoutes, InputSource, LiveError, LiveStream, OutputSource},
 };
 use astral_plugin_host::{PluginInfo, preset::*};
@@ -300,6 +301,9 @@ pub struct Audio {
     pub sandbox_vst3: bool,
     pub audio_backend: AudioBackend,
     pub asio_device: Option<String>,
+    pub cues_enabled: bool,
+    pub cue_volume_db: f32,
+    pub cue_cache: CueCache,
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
     pub missing: HashMap<(u32, usize), String>,
@@ -323,6 +327,9 @@ impl Default for Audio {
             sandbox_vst3: false,
             audio_backend: AudioBackend::Wasapi,
             asio_device: None,
+            cues_enabled: true,
+            cue_volume_db: DEFAULT_CUE_VOLUME_DB,
+            cue_cache: CueCache::default(),
             devices: HashMap::new(),
             live: None,
             missing: HashMap::new(),
@@ -488,6 +495,21 @@ impl Audio {
         }
     }
 
+    pub fn set_cue_config(&mut self, enabled: bool, volume_db: f32) {
+        self.cues_enabled = enabled;
+        self.cue_volume_db = volume_db;
+        if let Some(stream) = &self.live {
+            stream.set_cue_config(enabled, volume_db);
+        }
+    }
+
+    pub fn trigger_cue(&mut self, clip: astral_io::cues::CueClip) -> Result {
+        let Some(stream) = &mut self.live else {
+            return Err("Start the engine to preview sound cues".into());
+        };
+        stream.trigger_cue(clip).map_err(Into::into)
+    }
+
     pub fn stop(&mut self) -> Result {
         self.recovery.cancel(self.editing.as_ref().map(|e| e.0));
         self.monitor_outputs = 0;
@@ -596,6 +618,7 @@ impl Audio {
                 Ok((ctrl, graph))
             },
         )?;
+        stream.set_cue_config(self.cues_enabled, self.cue_volume_db);
         self.missing_inputs = stream
             .missing_inputs
             .iter()

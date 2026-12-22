@@ -12,6 +12,8 @@ fn mono_capture_chunked_stereo_playback_and_xruns() -> Result<(), LiveError> {
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
         cables: cables::pool(1).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 2],
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 48000)?,
@@ -95,6 +97,8 @@ fn mixed_rate_playback_tracks_a_fast_capture_clock() -> Result<(), LiveError> {
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
         cables: cables::pool(1).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 128],
         captures: vec![CaptureSlot {
             rx,
             converter: StereoResampler::new(48000, 44100)?,
@@ -139,6 +143,8 @@ fn missing_and_independent_strip_feeds_render_cleanly() -> Result<(), LiveError>
     ui.route(vec![Route::new(0, 0), Route::new(1, 0)])?;
     let mut playback = Playback {
         cables: cables::pool(1).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 4],
         captures: vec![CaptureSlot {
             rx: rx_a,
             converter: StereoResampler::new(48000, 48000)?,
@@ -210,6 +216,8 @@ fn group_bus_hybrid_capture_sums_with_sends_before_mode_and_fx() -> Result<(), L
     ])?;
     let mut playback = Playback {
         cables: cables::pool(1).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 4],
         captures: vec![
             CaptureSlot {
                 rx: rx_in,
@@ -321,6 +329,8 @@ fn multi_output_render_feeds_primary_and_sinks_and_skips_missing() -> Result<(),
     let (sink_tx, mut sink_rx) = RingBuffer::new(4);
     let mut playback = Playback {
         cables: cables::pool(1).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 4],
         captures: vec![CaptureSlot {
             rx: rx_in,
             converter: StereoResampler::new(48000, 48000)?,
@@ -441,6 +451,8 @@ fn capture_and_sink_resample_96k_and_44k_through_48k_mixer() -> Result<(), LiveE
     ui.route(vec![Route::new(0, 0)])?;
     let mut playback = Playback {
         cables: cables::pool(256).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 256],
         captures: vec![CaptureSlot {
             rx: in_rx,
             converter: StereoResampler::new(96000, 48000)?,
@@ -501,6 +513,8 @@ fn clock_thread_renders_at_48k_and_stops_cleanly() -> Result<(), LiveError> {
     ui.route(vec![Route::new(0, 0)])?;
     let playback = Playback {
         cables: cables::pool(256).1,
+        cues: crate::cues::CuePlayer::noop(),
+        cue_scratch: vec![[0.; 2]; 256],
         captures: vec![],
         feeds: vec![],
         graph,
@@ -514,5 +528,57 @@ fn clock_thread_renders_at_48k_and_stops_cleanly() -> Result<(), LiveError> {
     clock.stop();
     let diag = stats.read(diagnostics::calibrate());
     assert!(diag.output_us.is_some());
+    Ok(())
+}
+
+#[test]
+fn playback_mixes_cue_into_monitor_outputs_and_stops_cleanly() -> Result<(), LiveError> {
+    let stats = Stats::default();
+    let (mut cue_ctrl, cue_player) = crate::cues::pair(48000)?;
+    cue_ctrl.set_config(true, 0.0);
+    let (_ui, graph) = MixerGraph::new(
+        vec![FxChain::new(vec![], 48000, 4)?],
+        vec![FxChain::new(vec![], 48000, 4)?],
+    )?;
+    let (sink_tx, mut sink_rx) = RingBuffer::new(8);
+    let mut playback = Playback {
+        cables: cables::pool(4).1,
+        cues: cue_player,
+        cue_scratch: vec![[0.; 2]; 4],
+        captures: vec![],
+        feeds: vec![],
+        graph,
+        outputs: vec![0],
+        sinks: vec![OutputSink {
+            buses: vec![0],
+            tx: sink_tx,
+            scratch: vec![[0.; 2]; 4],
+        }],
+        channels: 2,
+        block: 4,
+    };
+    let clip: crate::cues::CueClip = Arc::from(vec![[0.25, -0.25]; 3]);
+    cue_ctrl
+        .trigger(clip)
+        .map_err(|e| LiveError::Asio(e.to_string()))?;
+
+    let mut out = [0.; 8];
+    playback.render(&mut out, &stats);
+    assert_eq!(out, [0.25, -0.25, 0.25, -0.25, 0.25, -0.25, 0., 0.]);
+    let sunk: Vec<Frame> = std::iter::from_fn(|| sink_rx.pop().ok()).collect();
+    assert_eq!(
+        sunk,
+        vec![[0.25, -0.25], [0.25, -0.25], [0.25, -0.25], [0., 0.]]
+    );
+    // Graph output bus itself remains pure silence (no leakage into cables/sends).
+    assert_eq!(
+        playback.graph.output(0),
+        Some(([0.; 4].as_slice(), [0.; 4].as_slice()))
+    );
+
+    // Next block returns pure silence with no looping.
+    playback.render(&mut out, &stats);
+    assert_eq!(out, [0.; 8]);
+    cue_ctrl.service();
     Ok(())
 }

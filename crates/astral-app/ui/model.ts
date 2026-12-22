@@ -47,9 +47,12 @@ export type BindingTrigger =
         label: string;
       };
     };
+export type BuiltInCue = "mute_on" | "mute_off" | "toggle";
+export type BindingCue = { BuiltIn: BuiltInCue } | { Custom: string };
 export interface Binding {
   target: BindingTarget;
   trigger: BindingTrigger;
+  cue?: BindingCue | null;
 }
 export interface BindingsState {
   midi_input: string | null;
@@ -138,6 +141,8 @@ export interface Snapshot {
   audio_backend: AudioBackend;
   asio_device: string | null;
   asio_supported: boolean;
+  cues_enabled: boolean;
+  cue_volume_db: number;
   latency: LatencyInfo | null;
   start_with_windows: boolean;
   safety_limiter: boolean;
@@ -154,6 +159,7 @@ type Action =
   | "Monitor"
   | { Engine: boolean }
   | { AudioBackend: { backend: AudioBackend; asio_device: string | null } }
+  | { CueSettings: { enabled: boolean; volume_db: number } }
   | { SandboxVst3: boolean }
   | { StartEngineOnLaunch: boolean }
   | "AddInput"
@@ -584,6 +590,12 @@ export function listBindings() {
 }
 export function setBinding(target: BindingTarget, trigger: BindingTrigger) {
   return invoke<void>("set_binding", { target, trigger });
+}
+export function setBindingCue(target: BindingTarget, cue: BindingCue | null) {
+  return invoke<void>("set_binding_cue", { target, cue });
+}
+export function previewCue(cue: BindingCue) {
+  return invoke<void>("preview_cue", { cue });
 }
 export function removeBinding(target: BindingTarget) {
   return invoke<void>("remove_binding", { target }).catch(fail);

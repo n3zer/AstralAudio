@@ -16,6 +16,7 @@ import {
   GripVertical,
   LayoutGrid,
   PanelLeft,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -23,6 +24,7 @@ import {
   X,
 } from "./icons";
 import {
+  type BindingCue,
   type Snapshot,
   act,
   bindingTargetKey,
@@ -42,10 +44,12 @@ import {
   listScenes,
   loadScene,
   openAsioDownloadPage,
+  previewCue,
   removeBinding,
   saveScene,
   setAutostart,
   setBinding,
+  setBindingCue,
   setMidiInput,
   triggerLabel,
   useBindings,
@@ -368,25 +372,80 @@ function BindingsSection() {
         </p>
       ) : (
         <ul className="binding-list">
-          {bindings.map((b) => (
-            <li key={bindingTargetKey(b.target)} className="binding-row">
-              <span className="truncate binding-target">
-                {formatBindingTarget(b.target, channels)}
-              </span>
-              <kbd className="binding-trigger">{triggerLabel(b.trigger)}</kbd>
-              <button
-                type="button"
-                className="binding-delete"
-                aria-label={
-                  "Remove binding for " + formatBindingTarget(b.target, channels)
-                }
-                title="Remove binding"
-                onClick={() => void removeBinding(b.target)}
-              >
-                <X />
-              </button>
-            </li>
-          ))}
+          {bindings.map((b) => {
+            const targetLabel = formatBindingTarget(b.target, channels);
+            const cue = b.cue ?? null;
+            const cueValue = !cue
+              ? ""
+              : "BuiltIn" in cue
+                ? cue.BuiltIn
+                : "__custom__";
+            const customName =
+              cue && "Custom" in cue
+                ? (cue.Custom.split(/[\\/]/).pop() ?? cue.Custom)
+                : "";
+            return (
+              <li key={bindingTargetKey(b.target)} className="binding-row">
+                <span className="truncate binding-target">{targetLabel}</span>
+                <kbd className="binding-trigger">{triggerLabel(b.trigger)}</kbd>
+                <select
+                  aria-label={"Sound cue for " + targetLabel}
+                  title={
+                    cue && "Custom" in cue
+                      ? cue.Custom
+                      : "Audio cue (plays locally in headphones only; Mute On auto-pairs Mute Off)"
+                  }
+                  value={cueValue}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (next === "") {
+                      void setBindingCue(b.target, null).catch(fail);
+                    } else if (next === "__pick__") {
+                      void choose("cue")
+                        .then((path) => {
+                          if (!path) return;
+                          return setBindingCue(b.target, { Custom: path });
+                        })
+                        .catch(fail);
+                    } else if (next === "__custom__") {
+                      return;
+                    } else {
+                      void setBindingCue(b.target, {
+                        BuiltIn: next as "mute_on" | "mute_off" | "toggle",
+                      }).catch(fail);
+                    }
+                  }}
+                >
+                  <option value="">No cue</option>
+                  <option value="mute_on">Mute On</option>
+                  <option value="mute_off">Mute Off</option>
+                  <option value="toggle">Toggle</option>
+                  {customName && <option value="__custom__">{customName}</option>}
+                  <option value="__pick__">Custom file...</option>
+                </select>
+                <button
+                  type="button"
+                  aria-label={"Preview cue for " + targetLabel}
+                  title="Preview cue locally"
+                  disabled={!cue}
+                  onClick={() => {
+                    if (cue) void previewCue(cue).catch(fail);
+                  }}
+                >
+                  <Play />
+                </button>
+                <button
+                  type="button"
+                  className="binding-delete"
+                  aria-label={"Remove binding for " + targetLabel}
+                  title="Remove binding"
+                  onClick={() => void removeBinding(b.target)}
+                >
+                  <X />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -731,6 +790,56 @@ function Settings({
           <small>Smoothly caps output peaks and zeros NaN/Inf</small>
         </span>
       </label>
+      <label className="setting-toggle mt-2">
+        <input
+          type="checkbox"
+          checked={data.cues_enabled}
+          onChange={(e) =>
+            void act({
+              CueSettings: {
+                enabled: e.target.checked,
+                volume_db: data.cue_volume_db,
+              },
+            })
+          }
+        />
+        <span>
+          Sound cues
+          <small>Keybind audio cues play in headphones only (never cables)</small>
+        </span>
+      </label>
+      <div className="midi-row mt-2 mb-2">
+        <span>Cue volume</span>
+        <input
+          type="range"
+          aria-label="Sound cue volume"
+          min={-48}
+          max={0}
+          step={1}
+          value={Math.round(data.cue_volume_db)}
+          disabled={!data.cues_enabled}
+          onChange={(e) =>
+            void act({
+              CueSettings: {
+                enabled: data.cues_enabled,
+                volume_db: Number(e.target.value),
+              },
+            })
+          }
+        />
+        <small>{Math.round(data.cue_volume_db)} dB</small>
+        <button
+          type="button"
+          aria-label="Preview sound cue"
+          title="Preview sound cue locally"
+          disabled={!data.cues_enabled || !data.engine_running}
+          onClick={() =>
+            void previewCue({ BuiltIn: "toggle" } as BindingCue).catch(fail)
+          }
+        >
+          <Play />
+        </button>
+      </div>
       <CableMonitor {...cables} />
       <BindingsSection />
       <h3>System folders</h3>

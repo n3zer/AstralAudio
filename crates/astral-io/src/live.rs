@@ -188,6 +188,8 @@ fn capture(data: &[f32], channels: usize, tx: &mut Producer<Frame>, stats: &Stat
 
 struct Playback {
     cables: cables::PlaybackPool,
+    cues: crate::cues::CuePlayer,
+    cue_scratch: Vec<Frame>,
     captures: Vec<CaptureSlot>,
     feeds: Vec<StripFeed>,
     graph: MixerGraph,
@@ -275,17 +277,38 @@ impl Playback {
                 break;
             }
             self.cables.write(&self.graph, n);
+            // Mix local keybind cues after virtual-cable capture so cues never leak
+            // into virtual microphones, sends, or FX chains.
+            let has_monitor_outputs = !self.outputs.is_empty() || !self.sinks.is_empty();
+            if has_monitor_outputs {
+                self.cues.render_block(&mut self.cue_scratch[..n]);
+            }
             // `chunk` starts zeroed, so buses sharing this device sum.
-            for &bus in &self.outputs {
-                let Some((left, right)) = self.graph.output(bus) else {
-                    continue;
-                };
-                for ((frame, l), r) in chunk.chunks_exact_mut(self.channels).zip(left).zip(right) {
+            if !self.outputs.is_empty() {
+                for &bus in &self.outputs {
+                    let Some((left, right)) = self.graph.output(bus) else {
+                        continue;
+                    };
+                    for ((frame, l), r) in
+                        chunk.chunks_exact_mut(self.channels).zip(left).zip(right)
+                    {
+                        if self.channels == 1 {
+                            frame[0] += (l + r) * 0.5;
+                        } else {
+                            frame[0] += *l;
+                            frame[1] += *r;
+                        }
+                    }
+                }
+                for (frame, &[cl, cr]) in chunk
+                    .chunks_exact_mut(self.channels)
+                    .zip(&self.cue_scratch[..n])
+                {
                     if self.channels == 1 {
-                        frame[0] += (l + r) * 0.5;
+                        frame[0] += (cl + cr) * 0.5;
                     } else {
-                        frame[0] += *l;
-                        frame[1] += *r;
+                        frame[0] += cl;
+                        frame[1] += cr;
                     }
                 }
             }
@@ -299,6 +322,12 @@ impl Playback {
                     for ((frame, l), r) in mix.iter_mut().zip(left).zip(right) {
                         frame[0] += *l;
                         frame[1] += *r;
+                    }
+                }
+                if !sink.buses.is_empty() {
+                    for (frame, &[cl, cr]) in mix.iter_mut().zip(&self.cue_scratch[..n]) {
+                        frame[0] += cl;
+                        frame[1] += cr;
                     }
                 }
                 // A full ring means the device stalled or vanished: drop, never block.
@@ -630,6 +659,7 @@ pub struct LiveStream {
     #[cfg(feature = "asio")]
     asio_watch: Option<asio::AsioWatch>,
     cables: cables::PoolControl,
+    cues: crate::cues::CueControl,
     output: OutputDriver,
     inputs: Vec<cpal::Stream>,
     sinks: Vec<cpal::Stream>,
@@ -1087,8 +1117,11 @@ impl LiveStream {
             let playback_stats = Arc::clone(&stats);
             let (mut cables, pool) = cables::pool(block);
             cables.publish(routes, sample_rate)?;
+            let (cue_ctrl, cue_player) = crate::cues::pair(sample_rate)?;
             let mut playback = Playback {
                 cables: pool,
+                cues: cue_player,
+                cue_scratch: vec![[0.; 2]; block],
                 captures,
                 feeds,
                 graph,
@@ -1127,6 +1160,7 @@ impl LiveStream {
                 #[cfg(feature = "asio")]
                 asio_watch: None,
                 cables,
+                cues: cue_ctrl,
                 inputs: input_streams,
                 output: output_driver,
                 sinks: sink_streams,
@@ -1188,6 +1222,21 @@ impl LiveStream {
         failed
     }
 
+    /// Configure local monitor cue playback (enabled flag + gain in dB).
+    pub fn set_cue_config(&self, enabled: bool, volume_db: f32) {
+        self.cues.set_config(enabled, volume_db);
+    }
+
+    /// Reclaim finished cue buffers on the control thread.
+    pub fn service_cues(&mut self) {
+        self.cues.service();
+    }
+
+    /// Trigger a pre-decoded 48 kHz stereo cue on the local monitor output only.
+    pub fn trigger_cue(&mut self, clip: crate::cues::CueClip) -> Result<(), crate::cues::CueError> {
+        self.cues.trigger(clip)
+    }
+
     /// Poll whether the active backend requires a full stream restart (e.g. ASIO rate/buffer change).
     pub fn take_restart_needed(&mut self) -> Option<String> {
         #[cfg(feature = "asio")]
@@ -1199,6 +1248,7 @@ impl LiveStream {
 
     pub fn diagnostics(&mut self) -> Result<Diagnostics, cpal::StreamError> {
         self.control.service();
+        self.cues.service();
         for errors in &mut self.errors {
             if let Ok(error) = errors.pop() {
                 return Err(error);
