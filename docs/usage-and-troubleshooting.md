@@ -151,6 +151,12 @@ If replacing App A with App B succeeds in routing App B and binding the cable, b
   ```
 - Remember that `Global\AstralAudio_Shm_v2` allows only **one** active mixer/client process at a time. Close any running `astral-app` instance (including tray mode) before running `live_three_cables`, `glitch_test`, or `cable_recovery`.
 
+### High-Frequency Distortion or Harshness on 44.1 kHz → 48 kHz Virtual Cables (Fixed in `v0.5.2`)
+
+Older builds clamped every Catmull-Rom interpolated sample in `crates/astral-engine/src/resample.rs` (line 90) to the range of its two neighboring samples, flattening legitimate inter-sample waveform peaks and generating high-frequency harmonics even with an empty FX chain. This was most audible when routing 44.1 kHz hardware inputs (for example, Komplete Audio 2) into 48 kHz virtual cables.
+- **Fix**: Update to **`v0.5.2`**, which preserves legitimate interpolated peaks, bounds only new overshoot beyond full scale (`±1.0`), and preserves exact silence during warmup/silent gaps. On a half-scale 5 kHz sine resampled 44.1 kHz → 48 kHz, the unwanted 15 kHz harmonic dropped from **−48.5 dB** (`0.001860`) to **−172.4 dB** (`0.0000000012`).
+- **Driver note**: No driver files changed in `v0.5.2`, so reinstalling or re-signing `AstralAudioVad` is **not** required.
+
 ### Audio Dropouts, XRuns, or Missing Devices
 
 - Check the footer **XRuns +N** readout (click **Reset** to clear the baseline delta) and **Settings → Virtual cables** table for per-cable `Active flags` (`1` render, `2` capture, `3` both), `Render heartbeat` (advances on render calls only), and raw `XRuns`.

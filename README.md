@@ -3,7 +3,9 @@
 AstralAudio is a Windows 11 virtual audio mixer and router with a kernel-mode virtual audio cable driver, lock-free real-time DSP engine, native VST3/CLAP plugin hosting, optional out-of-process VST3 isolation (`astral-vst-host.exe`), VST3 (`kAux`) and CLAP (`aux`) sidechain routing, and a user-space Virtual ASIO COM DLL bridge for DAWs. It is designed for routing desktop apps, microphones, and hardware devices through low-overhead virtual cables and FX chains—for example, mixing a mic and browser audio into a virtual microphone for Discord or streaming while keeping separate speaker or headphone monitoring.
 
 > [!NOTE]
-> AstralAudio is currently under active development (`0.4.8`). The driver requires Windows test signing (`testsigning on`) and is intended for isolated Windows 11 x64 testing environments.
+> AstralAudio is currently under active development (`0.5.2`). The driver requires Windows test signing (`testsigning on`) and is intended for isolated Windows 11 x64 testing environments.
+>
+> **`v0.5.2` release highlight:** Fixes high-frequency harmonic distortion on non-48 kHz → 48 kHz virtual-cable resampling (`crates/astral-engine/src/resample.rs` Catmull-Rom interpolator; 15 kHz harmonic on a half-scale 5 kHz sine at 44.1 → 48 kHz dropped from −48.5 dB to −172.4 dB). **No driver reinstall or re-sign is required.** See [Changelog](docs/changelog.md).
 
 ## Key Specifications
 
@@ -18,7 +20,7 @@ AstralAudio is a Windows 11 virtual audio mixer and router with a kernel-mode vi
 | VST3 isolation IPC | Length-prefixed JSON over Named Pipe (`\\.\pipe\astral-vst-<pid>-<seq>`, max 16 MiB) + worker-internal SHM v3 (`Local\AstralVstShm_<pid>_<seq>`, 6 stereo `f32` planes incl. sidechain) |
 | Virtual ASIO bridge | User-space ASIO v2.3 COM DLL (`astral_virtual_asio.dll`, `Global\AstralAudio_VirtualAsio_v1` with `Local\` fallback, 4 in / 4 out, host-clocked `BlockReady` event, `regsvr32`) |
 | Default PDC ceiling | 16,384 samples per incoming path (`DEFAULT_MAX_PDC`) |
-| Automated tests | 163 passed, 0 failed, 11 ignored (`cargo test --workspace`) + 4 passed (`node --test` UI checks) |
+| Automated tests | 163 passed, 0 failed, 11 ignored (`cargo test --workspace` baseline; +2 resample regression tests in `v0.5.2`) + 4 passed (`node --test` UI checks) |
 | UI shell | Tauri v2 (`custom-protocol`, `tray-icon`) with embedded React 19 + TypeScript + Vite 8 + Tailwind CSS v4 frontend |
 
 ## Implemented Features
@@ -108,6 +110,7 @@ astral-vst-host --pipe \\.\pipe\<name>
 
 ## Documentation
 
+- [Changelog](docs/changelog.md) — Release notes, fixes, and driver-compatibility guidance (`v0.5.2`).
 - [Architecture](docs/architecture.md) — Crate boundaries, real-time DSP path, SHM ABI v2, output/shadow monitoring, per-app routing & cable pool, VST3/CLAP hosting, and WebView2 IPC.
 - [Configuration](docs/configuration.md) — On-disk file locations, complete JSON schemas, defaults, fallback behavior, copyable examples, and transient state exclusion.
 - [Build and Install](docs/build-and-install.md) — Prerequisites, UI & release builds, test commands (including ignored live tests and `node --test`), driver build/install/update/uninstall, and resetting app audio endpoints.

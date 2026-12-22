@@ -108,7 +108,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Current verified suite counts (Windows 11 x64, `0.4.8`):
+Baseline suite counts (Windows 11 x64; `v0.5.2` adds 2 regression tests in `crates/astral-engine/src/resample.rs`):
 - Rust workspace: **163 passed, 0 failed, 11 ignored** (`astral-app`: 54 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 36 passed / 1 ignored; `astral-plugin-host`: 22 passed / 3 ignored; `astral-virtual-asio`: 3 lib / 3 ignored `tests/smoke.rs`; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
@@ -240,6 +240,9 @@ Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -like '*Astral*' }
 Expect `KERNEL_DRIVER`, `STATE : 4 RUNNING`, `WIN32_EXIT_CODE : 0`, and `Status : OK` for the `MEDIA` device (`AstralAudio Virtual Audio Device`) and its 8 render + 8 capture audio endpoints (`Astral Virtual Output 1/2`, `Astral Virtual Mic 1/2`, and `AstralAudio Virtual Cable 3`–`8`).
 
 ### 5. Update the Driver
+
+> [!NOTE]
+> Upgrading to **`v0.5.2`** does **not** require rebuilding, re-signing, or reinstalling `AstralAudioVad`; no driver files were modified.
 
 Close all audio clients (including `astral-app`), rebuild with `build.ps1`, re-trust `package.cer` if the signer changed, and run:
 

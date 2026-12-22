@@ -88,18 +88,58 @@ impl StereoResampler {
 }
 
 fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    // Keep warmup and silent gaps silent even when a neighboring slope is nonzero.
+    if b == 0. && c == 0. {
+        return 0.;
+    }
     let slope = (c - a) * 0.5;
     let end = (d - b) * 0.5;
     let delta = c - b;
     let value =
         b + t * (slope + t * (3. * delta - 2. * slope - end + t * (slope + end - 2. * delta)));
-    // Bound Catmull-Rom overshoot at sharp transients.
-    value.clamp(b.min(c), b.max(c))
+    // Peaks can fall between samples. Clamping to the adjacent values flattens
+    // them and generates harmonics. Bound only new overshoot beyond full scale.
+    value.clamp(b.min(c).min(-1.), b.max(c).max(1.))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_to_cable_preserves_sine_peaks_without_third_harmonic() -> Result<(), InvalidRate> {
+        use std::f64::consts::TAU;
+
+        let mut converter = StereoResampler::new(44100, 48000)?;
+        let mut source = (0..).map(|i| {
+            let x = 0.5 * (TAU * 5000. * i as f64 / 44100.).sin() as f32;
+            [x, x]
+        });
+        let mut bins = [(0., 0.); 2];
+        // Discard one full phase cycle before measuring 50 complete periods.
+        let output = std::iter::from_fn(|| converter.next_frame(|| source.next()));
+        for (i, [l, r]) in output.skip(160).take(480).enumerate() {
+            assert_eq!(l, r);
+            for ((re, im), hz) in bins.iter_mut().zip([5000., 15000.]) {
+                let (sin, cos) = (TAU * hz * i as f64 / 48000.).sin_cos();
+                *re += f64::from(l) * cos;
+                *im += f64::from(l) * sin;
+            }
+        }
+        let [fundamental, third] = bins.map(|(re, im)| re.hypot(im) / 240.);
+        assert!((fundamental - 0.5).abs() < 0.01, "{fundamental}");
+        assert!(third < 1e-5, "{third} at 15 kHz for {fundamental} at 5 kHz");
+        Ok(())
+    }
+
+    #[test]
+    fn cubic_limits_new_overshoot_but_preserves_existing_headroom() {
+        for sign in [-1., 1.] {
+            assert_eq!(cubic(0., sign, sign, 0., 0.5), sign);
+            let hot = 1.25 * sign;
+            assert_eq!(cubic(hot, hot, hot, hot, 0.5), hot);
+        }
+    }
 
     #[test]
     fn one_second_in_common_rate_pairs() -> Result<(), InvalidRate> {
