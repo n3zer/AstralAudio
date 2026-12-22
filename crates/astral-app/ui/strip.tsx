@@ -732,7 +732,7 @@ function Insert({
         label: "Set 0% (Dry)",
         action: () => mix(i, j, { wet: 0 }),
       },
-      ...bindingMenuItems({ InsertWet: [c.id, j] }),
+      ...bindingMenuItems({ InsertWet: [c.id, s.slot_id] }),
     ],
   );
   const crashed = s.sandbox?.status === "crashed";
@@ -808,7 +808,7 @@ function Insert({
           },
           { kind: "divider" },
           ...copyItems,
-          ...bindingMenuItems({ InsertBypass: [c.id, j] }),
+          ...bindingMenuItems({ InsertBypass: [c.id, s.slot_id] }),
           { kind: "divider" },
           {
             kind: "item",
@@ -904,7 +904,7 @@ function Insert({
                   label: s.bypass ? "Enable Effect" : "Bypass Effect",
                   action: () => mix(i, j, { bypass: !s.bypass }),
                 },
-                ...bindingMenuItems({ InsertBypass: [c.id, j] }),
+                ...bindingMenuItems({ InsertBypass: [c.id, s.slot_id] }),
               ]);
             }}
           >
@@ -1069,6 +1069,7 @@ function Fader({
   channelId,
   i,
   j = null,
+  sendDest,
   name,
   solo,
   pan,
@@ -1078,6 +1079,7 @@ function Fader({
   channelId: number;
   i: number;
   j?: number | null;
+  sendDest?: number;
   name: string;
   solo?: boolean;
   pan?: number;
@@ -1160,7 +1162,7 @@ function Fader({
               label: "Toggle Mute",
               action: () => adjust(i, j, { mute: !mute }),
             },
-            ...bindingMenuItems({ SendLevel: [channelId, j!] }),
+            ...bindingMenuItems({ SendLevel: [channelId, sendDest!] }),
             { kind: "divider" },
             {
               kind: "item",
@@ -1224,7 +1226,9 @@ function Fader({
             action: () => adjust(i, j, { mute: !mute }),
           },
           ...bindingMenuItems(
-            channel ? { ChannelMute: channelId } : { SendMute: [channelId, j!] },
+            channel
+              ? { ChannelMute: channelId }
+              : { SendMute: [channelId, sendDest!] },
           ),
         ]);
       }}
@@ -1623,7 +1627,7 @@ export function Strip({
                 label: "Toggle Mute",
                 action: () => adjust(i, j, { mute: !s.mute }),
               },
-              ...bindingMenuItems({ SendLevel: [c.id, j] }),
+              ...bindingMenuItems({ SendLevel: [c.id, s.destination] }),
               { kind: "divider" },
               {
                 kind: "item",
@@ -1651,6 +1655,7 @@ export function Strip({
                 channelId={c.id}
                 i={i}
                 j={j}
+                sendDest={s.destination}
                 name={"send to " + target}
               />
               <button

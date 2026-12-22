@@ -271,7 +271,9 @@ export function RoutingMatrix({ channels }: { channels: Channel[] }) {
                               action: () =>
                                 adjust(srcIdx, sendIdx, { mute: !send.mute }),
                             },
-                            ...bindingMenuItems({ SendLevel: [src.id, sendIdx] }),
+                            ...bindingMenuItems({
+                              SendLevel: [src.id, send.destination],
+                            }),
                             { kind: "divider" },
                             {
                               kind: "item",

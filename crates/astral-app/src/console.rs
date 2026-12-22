@@ -298,6 +298,8 @@ pub struct Audio {
     recovery: recovery::Recovery,
     reroute_pending: bool,
     pub sidechains: HashMap<(u32, usize), u32>,
+    pub slot_ids: HashMap<(u32, usize), u32>,
+    next_slot_id: u32,
     pub sandbox_vst3: bool,
     pub audio_backend: AudioBackend,
     pub asio_device: Option<String>,
@@ -323,6 +325,8 @@ impl Default for Audio {
         Self {
             reroute_pending: false,
             sidechains: HashMap::new(),
+            slot_ids: HashMap::new(),
+            next_slot_id: 1,
             recovery: Default::default(),
             sandbox_vst3: false,
             audio_backend: AudioBackend::Wasapi,
@@ -658,24 +662,70 @@ impl Audio {
         }
     }
 
+    pub fn slot_id(&self, ch_id: u32, j: usize) -> Option<u32> {
+        self.slot_ids.get(&(ch_id, j)).copied()
+    }
+
+    pub fn slot_index(&self, ch_id: u32, slot_id: u32) -> Option<usize> {
+        self.slot_ids
+            .iter()
+            .find_map(|(&(ch, j), &id)| (ch == ch_id && id == slot_id).then_some(j))
+    }
+
+    pub fn ensure_slot_ids(&mut self, session: &SessionPreset) {
+        let mut used: HashSet<u32> = self.slot_ids.values().copied().collect();
+        for c in &session.channels {
+            for j in 0..c.chain.slots.len() {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.slot_ids.entry((c.id, j))
+                {
+                    let mut id = self.next_slot_id.max(1);
+                    while used.contains(&id) {
+                        id = id.saturating_add(1);
+                    }
+                    self.next_slot_id = id.saturating_add(1);
+                    used.insert(id);
+                    entry.insert(id);
+                }
+            }
+        }
+    }
+
     pub fn shift_sources(&mut self, id: u32, at: usize, insert: bool) {
-        if self.sidechains.is_empty() {
+        if self.sidechains.is_empty() && self.slot_ids.is_empty() {
             return;
         }
-        self.reroute_pending = true;
-        self.sidechains = self
-            .sidechains
-            .drain()
-            .filter_map(|((ch, j), source)| {
-                if ch != id || j < at {
-                    return Some(((ch, j), source));
-                }
-                if !insert && j == at {
-                    return None;
-                }
-                Some(((ch, if insert { j + 1 } else { j - 1 }), source))
-            })
-            .collect();
+        if !self.sidechains.is_empty() {
+            self.reroute_pending = true;
+            self.sidechains = self
+                .sidechains
+                .drain()
+                .filter_map(|((ch, j), source)| {
+                    if ch != id || j < at {
+                        return Some(((ch, j), source));
+                    }
+                    if !insert && j == at {
+                        return None;
+                    }
+                    Some(((ch, if insert { j + 1 } else { j - 1 }), source))
+                })
+                .collect();
+        }
+        if !self.slot_ids.is_empty() {
+            self.slot_ids = self
+                .slot_ids
+                .drain()
+                .filter_map(|((ch, j), sid)| {
+                    if ch != id || j < at {
+                        return Some(((ch, j), sid));
+                    }
+                    if !insert && j == at {
+                        return None;
+                    }
+                    Some(((ch, if insert { j + 1 } else { j - 1 }), sid))
+                })
+                .collect();
+        }
     }
 
     pub fn sandbox(&self, key: (u32, usize)) -> Option<&astral_vst_host::insert::Handle> {
@@ -939,14 +989,20 @@ impl Audio {
             let settings = serde_json::from_slice(&std::fs::read(path)?)?;
             let id = session.channels[i].id;
             let previous = self.sidechains.clone();
+            let prev_ids = self.slot_ids.clone();
+            let prev_next = self.next_slot_id;
             self.sidechains.retain(|&(ch, _), _| ch != id);
+            self.slot_ids.retain(|&(ch, _), _| ch != id);
             self.read_sources(session, id, &settings);
             let old = std::mem::replace(&mut session.channels[i].chain, chain);
             if let Err(e) = self.validate_sources(session) {
                 self.sidechains = previous;
+                self.slot_ids = prev_ids;
+                self.next_slot_id = prev_next;
                 session.channels[i].chain = old;
                 return Err(e);
             }
+            self.ensure_slot_ids(session);
             self.reroute_pending |= !previous.is_empty();
             return self.refresh(session, index, &[i]);
         }
@@ -961,6 +1017,7 @@ impl Audio {
         for (channel, settings) in next.channels.iter().zip(&extra.channels) {
             audio.read_sources(&next, channel.id, &settings.chain);
         }
+        audio.ensure_slot_ids(&next);
         audio.route(&next)?;
         audio.devices = next
             .channels
@@ -1313,6 +1370,8 @@ struct ChainSettings {
 struct InsertSettings {
     #[serde(default)]
     sidechain_source: Option<u32>,
+    #[serde(default)]
+    slot_id: Option<u32>,
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1355,11 +1414,19 @@ pub fn restore_session(path: &Path, index: &[PluginInfo]) -> (SessionPreset, Aud
 
 impl Audio {
     fn read_sources(&mut self, session: &SessionPreset, id: u32, chain: &ChainSettings) {
+        let mut used: HashSet<u32> = self.slot_ids.values().copied().collect();
         for (j, slot) in chain.slots.iter().enumerate() {
             if let Some(source) = slot.sidechain_source
                 && session.channels.iter().any(|c| c.id == source)
             {
                 self.sidechains.insert((id, j), source);
+            }
+            if let Some(sid) = slot.slot_id
+                && sid > 0
+                && used.insert(sid)
+            {
+                self.slot_ids.insert((id, j), sid);
+                self.next_slot_id = self.next_slot_id.max(sid.saturating_add(1));
             }
         }
     }
@@ -1367,6 +1434,9 @@ impl Audio {
         for j in 0..c.chain.slots.len() {
             if let Some(source) = self.sidechains.get(&(c.id, j)) {
                 chain["slots"][j]["sidechain_source"] = (*source).into();
+            }
+            if let Some(sid) = self.slot_ids.get(&(c.id, j)) {
+                chain["slots"][j]["slot_id"] = (*sid).into();
             }
         }
     }

@@ -207,27 +207,37 @@ impl Console {
                 let cc = value?;
                 Some(Action::Pan(i, midi_cc_to_pan(cc)))
             }
-            BindingTarget::SendMute(id, j) => {
+            BindingTarget::SendMute(id, dest) => {
                 let i = ch_index(*id)?;
-                let send = s.channels[i].sends.get(*j)?;
-                Some(Action::Fader(i, Some(*j), send.gain, !send.mute))
+                let (j, send) = s.channels[i]
+                    .sends
+                    .iter()
+                    .enumerate()
+                    .find(|(_, send)| send.destination == *dest)?;
+                Some(Action::Fader(i, Some(j), send.gain, !send.mute))
             }
-            BindingTarget::SendLevel(id, j) => {
+            BindingTarget::SendLevel(id, dest) => {
                 let i = ch_index(*id)?;
-                let send = s.channels[i].sends.get(*j)?;
+                let (j, send) = s.channels[i]
+                    .sends
+                    .iter()
+                    .enumerate()
+                    .find(|(_, send)| send.destination == *dest)?;
                 let cc = value?;
-                Some(Action::Fader(i, Some(*j), midi_cc_to_fader(cc), send.mute))
+                Some(Action::Fader(i, Some(j), midi_cc_to_fader(cc), send.mute))
             }
-            BindingTarget::InsertBypass(id, j) => {
+            BindingTarget::InsertBypass(id, slot_id) => {
                 let i = ch_index(*id)?;
-                let slot = s.channels[i].chain.slots.get(*j)?;
-                Some(Action::Mix(i, *j, slot.wet_dry, !slot.bypass))
+                let j = self.audio.slot_index(*id, *slot_id)?;
+                let slot = s.channels[i].chain.slots.get(j)?;
+                Some(Action::Mix(i, j, slot.wet_dry, !slot.bypass))
             }
-            BindingTarget::InsertWet(id, j) => {
+            BindingTarget::InsertWet(id, slot_id) => {
                 let i = ch_index(*id)?;
-                let slot = s.channels[i].chain.slots.get(*j)?;
+                let j = self.audio.slot_index(*id, *slot_id)?;
+                let slot = s.channels[i].chain.slots.get(j)?;
                 let cc = value?;
-                Some(Action::Mix(i, *j, midi_cc_to_wet(cc), slot.bypass))
+                Some(Action::Mix(i, j, midi_cc_to_wet(cc), slot.bypass))
             }
             BindingTarget::ToggleMonitor => Some(Action::Monitor),
             BindingTarget::ToggleSafetyLimiter => {
@@ -359,6 +369,7 @@ impl Console {
         let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
         self.audio.shift_sources(dst.id, at, true);
         dst.chain.slots.insert(at, slot);
+        self.audio.ensure_slot_ids(&self.session);
         self.audio
             .refresh(&mut self.session, &self.index, &[dst_ch])?;
         self.mark_dirty();
@@ -396,6 +407,7 @@ impl Console {
         let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
         self.audio.shift_sources(dst.id, at, true);
         dst.chain.slots.insert(at, slot);
+        self.audio.ensure_slot_ids(&self.session);
         self.audio
             .refresh(&mut self.session, &self.index, &[dst_ch])?;
         self.mark_dirty();
@@ -421,6 +433,7 @@ impl Console {
         let cloned = src.chain.slots.clone();
         let count = cloned.len();
         self.session.channels[dst_idx].chain.slots.extend(cloned);
+        self.audio.ensure_slot_ids(&self.session);
         self.audio
             .refresh(&mut self.session, &self.index, &[dst_idx])?;
         self.mark_dirty();
@@ -482,6 +495,7 @@ impl Console {
                     .map(|(j, s)| {
                         let sandbox=self.audio.live.as_ref().and_then(|_|self.audio.sandbox((c.id,j)));
                         json!({
+                            "slot_id": self.audio.slot_id(c.id, j).unwrap_or(0),
                             "name": s.name, "format": s.format,
                             "wet": s.wet_dry, "bypass": s.bypass,
                             "missing": self.audio.missing.contains_key(&(c.id, j)),
@@ -1188,15 +1202,23 @@ impl Console {
                         let dst = s.channels[i].id;
                         let dest = at.min(s.channels[i].chain.slots.len() - usize::from(from == i));
                         let source = self.audio.sidechains.get(&(src, j)).copied();
+                        let moved_slot_id = self.audio.slot_ids.remove(&(src, j));
                         self.audio.shift_sources(src, j, false);
                         self.audio.shift_sources(dst, dest, true);
+                        if let Some(sid) = moved_slot_id {
+                            self.audio.slot_ids.insert((dst, dest), sid);
+                        }
                         move_slot(s, from, j, i, at);
                         if let Some(id) = source {
                             self.audio.sidechains.insert((dst, dest), id);
                             if let Err(e) = self.audio.validate_sources(s) {
                                 move_slot(s, i, dest, from, j);
+                                let restored_sid = self.audio.slot_ids.remove(&(dst, dest));
                                 self.audio.shift_sources(dst, dest, false);
                                 self.audio.shift_sources(src, j, true);
+                                if let Some(sid) = restored_sid {
+                                    self.audio.slot_ids.insert((src, j), sid);
+                                }
                                 self.audio.sidechains.insert((src, j), id);
                                 return Err(e);
                             }
@@ -1208,6 +1230,7 @@ impl Console {
                             .chain
                             .slots
                             .insert(at, PresetSlot::new(&self.index[p]));
+                        self.audio.ensure_slot_ids(s);
                     }
                     _ => return Ok(()),
                 }
@@ -2200,7 +2223,8 @@ pub fn run(start_minimized: bool) -> Result {
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
     );
-    if bindings.migrate_to_channel_ids(&session.channels)
+    audio.ensure_slot_ids(&session);
+    if bindings.migrate_to_stable_ids(&session.channels, &audio.slot_ids)
         && let Some(path) = &bindings_path
         && let Err(err) = bindings.save(path)
     {
@@ -2771,6 +2795,89 @@ mod tests {
             c.binding_action_for_target(&BindingTarget::ChannelMute(2), None)
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn send_and_insert_bindings_follow_stable_ids_across_reorder_and_delete() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-slot-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.astral");
+
+        let mut c = offline();
+        // Send to Bus 1 (dest=2) inserted ahead of existing send to Master (dest=3).
+        c.session.channels[0].sends.insert(0, send(2));
+        let send_mute = c
+            .binding_action_for_target(&BindingTarget::SendMute(1, 3), None)
+            .ok_or("expected SendMute for Master (dest=3)")?;
+        c.apply(send_mute)?;
+        assert!(c.session.channels[0].sends[1].mute);
+        assert!(!c.session.channels[0].sends[0].mute);
+
+        // Removing the earlier send (dest=2) keeps SendLevel bound to Master (dest=3).
+        c.session.channels[0].sends.remove(0);
+        let send_lvl = c
+            .binding_action_for_target(&BindingTarget::SendLevel(1, 3), Some(0))
+            .ok_or("expected SendLevel for Master after delete")?;
+        c.apply(send_lvl)?;
+        assert_eq!(c.session.channels[0].sends[0].gain, 0.0);
+
+        // Insert plugins A and B, assign stable slot IDs, and bind InsertBypass/InsertWet to B.
+        let make = |name: &str| {
+            PresetSlot::new(&PluginInfo {
+                format: astral_plugin_host::PluginFormat::Clap,
+                name: name.into(),
+                vendor: String::new(),
+                id: name.into(),
+                path: format!("{name}.clap").into(),
+            })
+        };
+        c.session.channels[0].chain.slots = vec![make("A"), make("B")];
+        c.audio.ensure_slot_ids(&c.session);
+        let slot_a_id = c.audio.slot_id(1, 0).ok_or("missing slot_id A")?;
+        let slot_b_id = c.audio.slot_id(1, 1).ok_or("missing slot_id B")?;
+        assert_ne!(slot_a_id, slot_b_id);
+
+        // Persist and restore: slot IDs survive round-trip.
+        c.audio.save(&c.session, &path)?;
+        let mut restored = offline();
+        restored
+            .audio
+            .load(&mut restored.session, None, &path, &[])?;
+        assert_eq!(restored.audio.slot_id(1, 0), Some(slot_a_id));
+        assert_eq!(restored.audio.slot_id(1, 1), Some(slot_b_id));
+
+        // Insert plugin C ahead of A/B via slot shift and confirm binding still hits B (now index 2).
+        c.audio.shift_sources(1, 0, true);
+        c.session.channels[0].chain.slots.insert(0, make("C"));
+        c.audio.ensure_slot_ids(&c.session);
+        assert_eq!(c.audio.slot_index(1, slot_b_id), Some(2));
+        let bypass = c
+            .binding_action_for_target(&BindingTarget::InsertBypass(1, slot_b_id), None)
+            .ok_or("expected InsertBypass for B")?;
+        c.apply(bypass)?;
+        assert!(c.session.channels[0].chain.slots[2].bypass);
+        assert!(!c.session.channels[0].chain.slots[0].bypass);
+        assert!(!c.session.channels[0].chain.slots[1].bypass);
+
+        // Move B to index 0 using Drag::Slot: binding stays attached to B.
+        c.apply(Action::Drop(Drag::Slot(0, 2), 0, 0))?;
+        assert_eq!(c.session.channels[0].chain.slots[0].name, "B");
+        let wet = c
+            .binding_action_for_target(&BindingTarget::InsertWet(1, slot_b_id), Some(0))
+            .ok_or("expected InsertWet for B after move")?;
+        c.apply(wet)?;
+        assert_eq!(c.session.channels[0].chain.slots[0].wet_dry, 0.0);
+
+        // Remove A (index 2); B stays at 0 and deleted slot A resolves safely to None.
+        c.apply(Action::Remove(0, 2))?;
+        assert!(
+            c.binding_action_for_target(&BindingTarget::InsertBypass(1, slot_a_id), None)
+                .is_none()
+        );
+        assert_eq!(c.audio.slot_index(1, slot_b_id), Some(0));
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

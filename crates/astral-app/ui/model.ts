@@ -104,6 +104,7 @@ export interface Channel extends Level {
   device: Device;
   app_source: AppBinding | null;
   slots: {
+    slot_id: number;
     name: string;
     format: string;
     wet: number;
@@ -475,20 +476,24 @@ export function formatBindingTarget(
   if ("ChannelFader" in target) return chName(target.ChannelFader) + " Fader";
   if ("ChannelPan" in target) return chName(target.ChannelPan) + " Pan";
   if ("SendMute" in target) {
-    const [id, j] = target.SendMute;
-    return chName(id) + " Send " + (j + 1) + " Mute";
+    const [id, dest] = target.SendMute;
+    return chName(id) + " → " + chName(dest) + " Send Mute";
   }
   if ("SendLevel" in target) {
-    const [id, j] = target.SendLevel;
-    return chName(id) + " Send " + (j + 1) + " Level";
+    const [id, dest] = target.SendLevel;
+    return chName(id) + " → " + chName(dest) + " Send Level";
   }
   if ("InsertBypass" in target) {
-    const [id, j] = target.InsertBypass;
-    const fx = ch(id)?.slots[j]?.name ?? "FX " + (j + 1);
+    const [id, slotId] = target.InsertBypass;
+    const fx =
+      ch(id)?.slots.find((s) => s.slot_id === slotId)?.name ??
+      "Missing FX #" + slotId;
     return chName(id) + " · " + fx + " Bypass";
   }
-  const [id, j] = target.InsertWet;
-  const fx = ch(id)?.slots[j]?.name ?? "FX " + (j + 1);
+  const [id, slotId] = target.InsertWet;
+  const fx =
+    ch(id)?.slots.find((s) => s.slot_id === slotId)?.name ??
+    "Missing FX #" + slotId;
   return chName(id) + " · " + fx + " Wet";
 }
 const VK_MAP: Record<string, [number, string]> = {
