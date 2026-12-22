@@ -838,7 +838,8 @@ function Insert({
           <button
             className="plugin-name truncate"
             disabled={crashed || reloading}
-            title={reason ?? (editorAction + " " + s.name + " editor")}
+            title={reason ?? (editorAction + " " + s.name + " editor" +
+              (s.sandboxed ? " · Sidechain requires in-process VST3" : ""))}
             onClick={() => edit(i, j)}
           >
             {s.editing ? "Editing · " : ""}
@@ -856,6 +857,27 @@ function Insert({
           </button>
         )}
       </div>
+      {s.has_sidechain && !s.sandboxed && (
+        <label className="sidechain">
+          SC
+          <select
+            aria-label={s.name + " sidechain source"}
+            value={s.sidechain_source ?? ""}
+            onChange={(e) => void act({
+              SetInsertSidechain: {
+                channel_idx: i,
+                slot_idx: j,
+                source: e.target.value === "" ? null : Number(e.target.value),
+              },
+            })}
+          >
+            <option value="">None</option>
+            {channels.filter((ch) => ch.id !== c.id).map((ch) => (
+              <option key={ch.id} value={ch.id}>{ch.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {crashed || reloading ? (
         <div className="sandbox-status" role="status" title={reason}>
           <strong>{crashed ? "Crashed" : "Reloading…"}</strong>

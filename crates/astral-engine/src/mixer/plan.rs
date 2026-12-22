@@ -7,8 +7,15 @@ struct SendOp {
     delay: DelayLine,
 }
 
+struct Sidechain {
+    source: usize,
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
 #[derive(Default)]
 struct Step {
+    sidechains: Vec<Option<Sidechain>>,
     input_delay: DelayLine,
     pre: Vec<SendOp>,
     post: Vec<SendOp>,
@@ -40,10 +47,11 @@ impl Plan {
     pub(super) fn compile(
         layout: Layout,
         routes: &[Route],
-        latencies: impl Iterator<Item = usize>,
+        sidechains: &[SidechainRoute],
+        configs: impl Iterator<Item = (usize, usize)>,
     ) -> Result<Self, RoutingError> {
         let count = layout.inputs + layout.groups + layout.outputs;
-        let latency: Vec<_> = latencies.collect();
+        let (latency, slots): (Vec<_>, Vec<_>) = configs.unzip();
         if latency.len() != count {
             return Err(RoutingError::InvalidRoute);
         }
@@ -52,7 +60,27 @@ impl Plan {
         for route in routes {
             let src = layout.index(route.source)?;
             let dst = layout.index(route.destination)?;
-            outgoing[src].push((dst, route));
+            outgoing[src].push((dst, Some(route)));
+            incoming[dst] += 1;
+        }
+        let mut steps: Vec<_> = (0..count).map(|_| Step::default()).collect();
+        for route in sidechains {
+            let src = layout.index(route.source)?;
+            let dst = layout.index(route.destination)?;
+            if route.slot >= slots[dst] {
+                return Err(RoutingError::InvalidRoute);
+            }
+            let keys = &mut steps[dst].sidechains;
+            keys.resize_with(slots[dst], || None);
+            if keys[route.slot].is_some() {
+                return Err(RoutingError::InvalidRoute);
+            }
+            keys[route.slot] = Some(Sidechain {
+                source: src,
+                left: vec![0.; layout.capacity],
+                right: vec![0.; layout.capacity],
+            });
+            outgoing[src].push((dst, None));
             incoming[dst] += 1;
         }
         let mut ready: VecDeque<_> = (0..count).filter(|&i| incoming[i] == 0).collect();
@@ -64,8 +92,11 @@ impl Plan {
         while let Some(src) = ready.pop_front() {
             order.push(src);
             finish[src] = arrival[src].saturating_add(latency[src]);
-            for &(dst, _) in &outgoing[src] {
-                arrival[dst] = arrival[dst].max(finish[src]);
+            for &(dst, send) in &outgoing[src] {
+                // Keys order the current block but do not alter main-path PDC.
+                if send.is_some() {
+                    arrival[dst] = arrival[dst].max(finish[src]);
+                }
                 incoming[dst] -= 1;
                 if incoming[dst] == 0 {
                     ready.push_back(dst);
@@ -76,13 +107,13 @@ impl Plan {
             return Err(RoutingError::Cycle);
         }
         let delay = |samples: usize| DelayLine::new(samples.min(layout.max_delay));
-        let mut steps = Vec::with_capacity(count);
         for (src, edges) in outgoing.into_iter().enumerate() {
-            let mut step = Step::default();
+            let step = &mut steps[src];
             if src < layout.inputs {
                 step.input_delay = delay(arrival[src]);
             }
             for (dst, route) in edges {
+                let Some(route) = route else { continue };
                 let sends = match route.tap {
                     SendTap::PreFader => &mut step.pre,
                     SendTap::PostFader => &mut step.post,
@@ -96,7 +127,6 @@ impl Plan {
             // Sorted endpoints allow a linear history transfer on activation.
             step.pre.sort_by_key(|send| send.destination);
             step.post.sort_by_key(|send| send.destination);
-            steps.push(step);
         }
         let max_latency = finish.iter().copied().max().unwrap_or(0);
         Ok(Self {
@@ -149,6 +179,12 @@ impl Plan {
             let is_output = src >= output_start;
             let audible =
                 !any_solo || is_output || nodes[src].solo.load(Relaxed) || nodes[src].solo_pass;
+            let step = &mut self.steps[src];
+            for key in step.sidechains.iter_mut().flatten() {
+                let source = &nodes[key.source];
+                key.left[..n].copy_from_slice(&source.left[..n]);
+                key.right[..n].copy_from_slice(&source.right[..n]);
+            }
             let node = &mut nodes[src];
             node.apply_mode(n);
             if !node.fx_bypass.load(Relaxed) {
@@ -156,9 +192,16 @@ impl Plan {
                     .as_mut()
                     .and_then(Arc::get_mut)
                     .ok_or(ChainError::Shared)?;
-                fx.process(&mut node.left[..n], &mut node.right[..n])?;
+                let (left, right) = (&mut node.left[..n], &mut node.right[..n]);
+                if step.sidechains.is_empty() {
+                    fx.process(left, right)?;
+                } else {
+                    fx.process_slots(left, right, |index| {
+                        let key = step.sidechains.get(index)?.as_ref()?;
+                        Some((&key.left[..n], &key.right[..n]))
+                    })?;
+                }
             }
-            let step = &mut self.steps[src];
             mix(nodes, src, &mut step.pre, n, audible);
             nodes[src].apply_fader(n, audible, is_output && safety_limiter);
             mix(nodes, src, &mut step.post, n, audible);

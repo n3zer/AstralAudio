@@ -811,6 +811,19 @@ article[data-chain-over="true"] .well {
   align-items: center;
   gap: 3px;
 }
+.sidechain {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+  font-size: 11px;
+}
+.sidechain select {
+  min-width: 0;
+  padding: 1px 3px;
+  font: inherit;
+}
 .slot-head {
   grid-template-columns: 22px minmax(0, 1fr) 22px;
 }

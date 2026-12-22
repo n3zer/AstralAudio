@@ -575,3 +575,124 @@ fn fx_bypass_skips_chain_and_preserves_slot_bypass() -> TestResult {
     assert!(ctrl_b.bypass.load(Relaxed));
     Ok(())
 }
+
+struct KeyProbe;
+impl AudioPlugin for KeyProbe {
+    fn prepare(&mut self, _: u32, _: usize) {}
+    fn reset(&mut self) {}
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for x in left.iter_mut().chain(right) {
+            *x *= 2.;
+        }
+    }
+    fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+    ) {
+        if let Some((l, r)) = key {
+            left.copy_from_slice(l);
+            right.copy_from_slice(r);
+        }
+    }
+}
+
+fn keyed_groups() -> Result<(MixerControl, MixerGraph), ChainError> {
+    let chain = || FxChain::new(vec![FxSlot::new(KeyProbe)], 48000, 4);
+    MixerGraph::with_groups(
+        vec![],
+        vec![chain()?, chain()?],
+        vec![FxChain::new(vec![], 48000, 4)?],
+        DEFAULT_MAX_PDC,
+    )
+}
+
+fn key(source: usize, destination: usize) -> SidechainRoute {
+    SidechainRoute {
+        source: Group(source).into(),
+        destination: Group(destination).into(),
+        slot: 0,
+    }
+}
+
+#[test]
+fn post_fader_key_precedes_consumer_and_survives_send_changes() -> TestResult {
+    let (mut ui, mut graph) = keyed_groups()?;
+    ui.groups[1].fader.set_gain(0.25);
+    ui.route_with_sidechains(vec![], vec![key(1, 0)])?;
+    for n in [2, 1] {
+        let (l, r) = graph.group_input(1).ok_or(ChainError::InvalidConfig)?;
+        l[..2].copy_from_slice(&[0.5, -0.25]);
+        r[..2].copy_from_slice(&[-0.75, 1.]);
+        graph.process(n)?;
+        assert_eq!(
+            graph.bus_output(Group(0)),
+            Some((&[0.25, -0.125][..n], &[-0.375, 0.5][..n]))
+        );
+        ui.service();
+        if n == 2 {
+            ui.route(vec![Route::between(Group(0), Output(0), PostFader)])?;
+        }
+    }
+    ui.groups[0]
+        .fx
+        .publisher()
+        .publish(Arc::new(FxChain::new(vec![], 48000, 4)?))?;
+    ui.service();
+    graph.process(2)?;
+    ui.service();
+    // The removed insert must no longer constrain the reverse send.
+    ui.route(vec![Route::between(Group(0), Group(1), PostFader)])?;
+    Ok(())
+}
+
+#[test]
+fn rejects_self_mutual_and_mixed_key_cycles() -> TestResult {
+    let (mut ui, _) = keyed_groups()?;
+    for routes in [vec![key(0, 0)], vec![key(0, 1), key(1, 0)]] {
+        assert_eq!(
+            ui.route_with_sidechains(vec![], routes),
+            Err(RoutingError::Cycle)
+        );
+    }
+    assert_eq!(
+        ui.route_with_sidechains(
+            vec![Route::between(Group(0), Group(1), PreFader)],
+            vec![key(1, 0)]
+        ),
+        Err(RoutingError::Cycle)
+    );
+    assert_eq!(
+        ui.route_with_sidechains(vec![], vec![key(0, 1); 2]),
+        Err(RoutingError::InvalidRoute)
+    );
+    Ok(())
+}
+
+#[test]
+fn unrouted_insert_matches_stereo_bits() -> TestResult {
+    let (mut ui, mut graph) = keyed_groups()?;
+    ui.route_with_sidechains(vec![], vec![])?;
+    let mut left = [-0., 0.1234567];
+    let mut right = [-0.7, 0.111];
+    let (l, r) = graph.group_input(0).ok_or(ChainError::InvalidConfig)?;
+    l[..2].copy_from_slice(&left);
+    r[..2].copy_from_slice(&right);
+    KeyProbe.process(&mut left, &mut right);
+    graph.process(2)?;
+    let (l, r) = graph
+        .bus_output(Group(0))
+        .ok_or(ChainError::InvalidConfig)?;
+    assert!(
+        l.iter()
+            .chain(r)
+            .copied()
+            .map(f32::to_bits)
+            .eq(left.into_iter().chain(right).map(f32::to_bits))
+    );
+    Ok(())
+}

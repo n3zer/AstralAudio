@@ -84,7 +84,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
 #[derive(Clone)]
 pub enum Editor {
     Sandbox(astral_vst_host::insert::Handle),
-    Vst3(Vst3Editor),
+    Vst3(Vst3Editor, bool),
     Clap(ClapEditor),
 }
 impl Editor {
@@ -93,7 +93,7 @@ impl Editor {
             Self::Sandbox(_) => {
                 return Err("Use the running worker to open a sandbox editor".into());
             }
-            Self::Vst3(editor) => {
+            Self::Vst3(editor, _) => {
                 let initial = slot
                     .component_state
                     .take()
@@ -140,7 +140,7 @@ pub fn instantiate(
                 slot.component_state = Some(data.component_state);
                 slot.controller_state = data.controller_state;
             }
-            let editor = Editor::Vst3(p.editor());
+            let editor = Editor::Vst3(p.editor(), p.has_sidechain());
             Ok((Box::new(p), editor))
         }
         PluginFormat::Clap => {

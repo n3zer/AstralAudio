@@ -80,13 +80,34 @@ fn node(session: &SessionPreset, c: &ChannelPreset) -> NodeId {
     }
 }
 
+// Offline validation needs insert positions without loading third-party code.
+struct OfflineSlot;
+impl astral_engine::AudioPlugin for OfflineSlot {
+    fn prepare(&mut self, _: u32, _: usize) {}
+    fn process(&mut self, _: &mut [f32], _: &mut [f32]) {}
+    fn reset(&mut self) {}
+    fn latency_samples(&self) -> usize {
+        0
+    }
+}
+
 fn graph(session: &SessionPreset, rate: u32, block: usize) -> ResultGraph {
     let chains = |role| {
-        session
-            .channels
-            .iter()
-            .filter(|c| c.role == role)
-            .map(|_| FxChain::new(vec![], rate, block))
+        let mut channels: Vec<_> = session.channels.iter().filter(|c| c.role == role).collect();
+        channels.sort_by_key(|c| c.id);
+        channels
+            .into_iter()
+            .map(|c| {
+                FxChain::new(
+                    c.chain
+                        .slots
+                        .iter()
+                        .map(|_| FxSlot::new(OfflineSlot))
+                        .collect(),
+                    rate,
+                    block,
+                )
+            })
             .collect::<std::result::Result<Vec<_>, _>>()
     };
     Ok(MixerGraph::with_groups(
@@ -244,6 +265,8 @@ fn set_shadow_mute(
 mod recovery;
 pub struct Audio {
     recovery: recovery::Recovery,
+    reroute_pending: bool,
+    pub sidechains: HashMap<(u32, usize), u32>,
     pub sandbox_vst3: bool,
     pub devices: HashMap<u32, Device>,
     pub live: Option<LiveStream>,
@@ -262,6 +285,8 @@ pub struct Audio {
 impl Default for Audio {
     fn default() -> Self {
         Self {
+            reroute_pending: false,
+            sidechains: HashMap::new(),
             recovery: Default::default(),
             sandbox_vst3: false,
             devices: HashMap::new(),
@@ -302,15 +327,60 @@ fn lookup(control: &MixerControl, id: NodeId) -> &NodeControl {
     }
 }
 impl Audio {
+    fn key_routes(&self, session: &SessionPreset, live: bool) -> Vec<SidechainRoute> {
+        let mut keys = Vec::new();
+        if self.sidechains.is_empty() {
+            return keys;
+        }
+        for c in &session.channels {
+            let mut slot = 0;
+            for j in 0..c.chain.slots.len() {
+                let key = (c.id, j);
+                if live && !self.slots.contains_key(&key) {
+                    continue;
+                }
+                if let Some(&id) = self.sidechains.get(&key)
+                    && (!live || self.has_sidechain(key))
+                    && let Some(src) = session.channels.iter().find(|x| x.id == id)
+                {
+                    keys.push(SidechainRoute {
+                        source: node(session, src),
+                        destination: node(session, c),
+                        slot,
+                    });
+                }
+                slot += 1;
+            }
+        }
+        keys
+    }
+
+    pub fn validate_sources(&self, session: &SessionPreset) -> Result {
+        if !self.sidechains.is_empty() {
+            graph(session, 48000, 1)?
+                .0
+                .route_with_sidechains(routes(session)?, self.key_routes(session, false))?;
+        }
+        Ok(())
+    }
     pub fn route(&mut self, session: &SessionPreset) -> Result {
         let mut routes = routes(session)?;
         let handles = send_handles(session, &routes);
+        let keys = self.key_routes(session, self.live.is_some());
+        // A missing or sandboxed insert can become active on the next load.
+        // Keep the persisted graph valid even while those keys are dormant.
+        if self.live.is_some() && keys.len() != self.sidechains.len() {
+            self.validate_sources(session)?;
+        }
         if let Some(stream) = &mut self.live {
             append_monitor_routes(&mut routes, self.monitor_outputs);
-            stream.control.route(routes)?;
+            stream.control.route_with_sidechains(routes, keys)?;
         } else {
-            graph(session, 48000, 1)?.0.route(routes)?;
+            graph(session, 48000, 1)?
+                .0
+                .route_with_sidechains(routes, keys)?;
         }
+        self.reroute_pending = false;
         self.sends = handles;
         Ok(())
     }
@@ -485,7 +555,7 @@ impl Audio {
                 }
                 set_shadow_mute(&ctrl, output_count, self.monitor_enabled, &follow_flags);
                 ctrl.set_safety_limiter(self.safety_limiter);
-                ctrl.route(live_routes.clone())?;
+                ctrl.route_with_sidechains(live_routes.clone(), self.key_routes(session, true))?;
                 Ok((ctrl, graph))
             },
         )?;
@@ -504,6 +574,7 @@ impl Audio {
             map_monitor_output_ids(&output_ids, &stream.missing_outputs).collect();
         self.monitor_outputs = output_count;
         self.monitor_output_ids = output_ids;
+        self.reroute_pending = false;
         self.live = Some(stream);
         Ok(())
     }
@@ -519,6 +590,30 @@ impl Audio {
         self.missing_outputs
             .extend(map_monitor_output_ids(&ids, failed));
     }
+    pub fn has_sidechain(&self, key: (u32, usize)) -> bool {
+        matches!(self.slots.get(&key), Some((_, Editor::Vst3(_, true))))
+    }
+
+    pub fn shift_sources(&mut self, id: u32, at: usize, insert: bool) {
+        if self.sidechains.is_empty() {
+            return;
+        }
+        self.reroute_pending = true;
+        self.sidechains = self
+            .sidechains
+            .drain()
+            .filter_map(|((ch, j), source)| {
+                if ch != id || j < at {
+                    return Some(((ch, j), source));
+                }
+                if !insert && j == at {
+                    return None;
+                }
+                Some(((ch, if insert { j + 1 } else { j - 1 }), source))
+            })
+            .collect();
+    }
+
     pub fn sandbox(&self, key: (u32, usize)) -> Option<&astral_vst_host::insert::Handle> {
         let (_, Editor::Sandbox(handle)) = self.slots.get(&key)? else {
             return None;
@@ -615,8 +710,28 @@ impl Audio {
                 BLOCK as usize,
             )?))?;
         }
-        if let Some(l) = &mut self.live {
-            l.control.service();
+        self.reroute_pending |= !self.sidechains.is_empty();
+        self.service_routes(session)
+    }
+
+    pub fn service_routes(&mut self, session: &SessionPreset) -> Result {
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        live.control.service();
+        // Chain swaps and routing share a single plan queue. Retry after the
+        // callback consumes the swap and the new slot counts are available.
+        if self.reroute_pending
+            && let Err(err) = self.route(session)
+        {
+            if matches!(
+                err.downcast_ref::<RoutingError>(),
+                Some(RoutingError::Busy | RoutingError::InvalidRoute)
+            ) {
+                return Ok(());
+            }
+            self.reroute_pending = false;
+            return Err(err);
         }
         Ok(())
     }
@@ -756,7 +871,19 @@ impl Audio {
         index: &[PluginInfo],
     ) -> Result {
         if let Some(i) = target {
-            session.channels[i].chain = ChainPreset::load(path)?;
+            let chain = ChainPreset::load(path)?;
+            let settings = serde_json::from_slice(&std::fs::read(path)?)?;
+            let id = session.channels[i].id;
+            let previous = self.sidechains.clone();
+            self.sidechains.retain(|&(ch, _), _| ch != id);
+            self.read_sources(session, id, &settings);
+            let old = std::mem::replace(&mut session.channels[i].chain, chain);
+            if let Err(e) = self.validate_sources(session) {
+                self.sidechains = previous;
+                session.channels[i].chain = old;
+                return Err(e);
+            }
+            self.reroute_pending |= !previous.is_empty();
             return self.refresh(session, index, &[i]);
         }
         let next = SessionPreset::load(path)?;
@@ -767,12 +894,15 @@ impl Audio {
             monitor_enabled: self.monitor_enabled,
             ..Default::default()
         };
+        for (channel, settings) in next.channels.iter().zip(&extra.channels) {
+            audio.read_sources(&next, channel.id, &settings.chain);
+        }
         audio.route(&next)?;
         audio.devices = next
             .channels
             .iter()
             .zip(extra.channels)
-            .map(|(c, d)| (c.id, d))
+            .map(|(c, d)| (c.id, d.device))
             .collect();
         audio.cable_routes(&next, None)?;
         // Validate the replacement before touching the active audio stream.
@@ -1051,7 +1181,22 @@ impl Default for Device {
 }
 #[derive(serde::Deserialize)]
 struct DeviceSettings {
-    channels: Vec<Device>,
+    channels: Vec<ChannelSettings>,
+}
+#[derive(serde::Deserialize)]
+struct ChannelSettings {
+    #[serde(flatten)]
+    device: Device,
+    chain: ChainSettings,
+}
+#[derive(serde::Deserialize)]
+struct ChainSettings {
+    slots: Vec<InsertSettings>,
+}
+#[derive(serde::Deserialize)]
+struct InsertSettings {
+    #[serde(default)]
+    sidechain_source: Option<u32>,
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1093,9 +1238,32 @@ pub fn restore_session(path: &Path, index: &[PluginInfo]) -> (SessionPreset, Aud
 }
 
 impl Audio {
+    fn read_sources(&mut self, session: &SessionPreset, id: u32, chain: &ChainSettings) {
+        for (j, slot) in chain.slots.iter().enumerate() {
+            if let Some(source) = slot.sidechain_source
+                && session.channels.iter().any(|c| c.id == source)
+            {
+                self.sidechains.insert((id, j), source);
+            }
+        }
+    }
+    fn encode_sources(&self, c: &ChannelPreset, chain: &mut serde_json::Value) {
+        for j in 0..c.chain.slots.len() {
+            if let Some(source) = self.sidechains.get(&(c.id, j)) {
+                chain["slots"][j]["sidechain_source"] = (*source).into();
+            }
+        }
+    }
+    pub fn save_chain(&self, c: &ChannelPreset, path: &Path) -> Result {
+        let mut data = serde_json::to_value(&c.chain)?;
+        self.encode_sources(c, &mut data);
+        write_atomic(path, &serde_json::to_vec_pretty(&data)?)?;
+        Ok(())
+    }
     pub fn encode_session(&self, session: &SessionPreset) -> Result<Vec<u8>> {
         let mut data = serde_json::to_value(session)?;
         for (i, c) in session.channels.iter().enumerate() {
+            self.encode_sources(c, &mut data["channels"][i]["chain"]);
             let d = self.devices.get(&c.id).cloned().unwrap_or_default();
             data["channels"][i]["expose_as_virtual_device"] = d.expose_as_virtual_device.into();
             data["channels"][i]["virtual_cable_id"] = d.virtual_cable_id.into();

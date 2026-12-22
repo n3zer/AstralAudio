@@ -96,6 +96,11 @@ enum Action {
     Drop(Drag, usize, usize),
     Remove(usize, usize),
     ReloadInsert(usize, usize),
+    SetInsertSidechain {
+        channel_idx: usize,
+        slot_idx: usize,
+        source: Option<u32>,
+    },
     Tap(usize, usize),
     Disconnect(usize, usize),
     File(PathBuf, Option<usize>),
@@ -313,6 +318,7 @@ impl Console {
             return Ok(false);
         };
         let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
+        self.audio.shift_sources(dst.id, at, true);
         dst.chain.slots.insert(at, slot);
         self.audio
             .refresh(&mut self.session, &self.index, &[dst_ch])?;
@@ -349,6 +355,7 @@ impl Console {
             return Ok(false);
         };
         let at = dst_insert.map_or(dst.chain.slots.len(), |idx| idx.min(dst.chain.slots.len()));
+        self.audio.shift_sources(dst.id, at, true);
         dst.chain.slots.insert(at, slot);
         self.audio
             .refresh(&mut self.session, &self.index, &[dst_ch])?;
@@ -440,6 +447,9 @@ impl Console {
                             "wet": s.wet_dry, "bypass": s.bypass,
                             "missing": self.audio.missing.contains_key(&(c.id, j)),
                             "sandbox_error": self.audio.missing.get(&(c.id, j)).filter(|e| e.starts_with("Sandbox VST3 load failed:")),
+                            "has_sidechain": self.audio.live.is_some() && self.audio.has_sidechain((c.id,j)),
+                            "sandboxed": sandbox.is_some() || (self.audio.live.is_none() && self.audio.sandbox_vst3 && s.format==astral_plugin_host::PluginFormat::Vst3),
+                            "sidechain_source": self.audio.sidechains.get(&(c.id,j)),
                             "sandbox": sandbox.map(|h|h.health()),
                             "editing": self.editing == Some((c.id, j)) || sandbox.is_some_and(|h|h.editing())
                         })
@@ -544,7 +554,12 @@ impl Console {
                     }
                 }
             }
-            Action::ReloadInsert(i, j)
+            Action::SetInsertSidechain {
+                channel_idx: i,
+                slot_idx: j,
+                ..
+            }
+            | Action::ReloadInsert(i, j)
             | Action::Remove(i, j)
             | Action::Locate(i, j, _)
             | Action::Mix(i, j, ..) => {
@@ -819,7 +834,7 @@ impl Console {
             }
             Action::Save(path, target) => {
                 if let Some(i) = target {
-                    s.channels[i].chain.save(&path)?
+                    self.audio.save_chain(&s.channels[i], &path)?
                 } else if self.app_pool.is_empty() {
                     self.audio.save(s, &path)?
                 } else {
@@ -930,6 +945,9 @@ impl Console {
                 for ch in &mut s.channels {
                     ch.sends.retain(|send| send.destination != deleted_id);
                 }
+                self.audio
+                    .sidechains
+                    .retain(|&(id, _), src| id != deleted_id && *src != deleted_id);
                 self.audio.devices.remove(&deleted_id);
                 self.audio.missing_inputs.remove(&deleted_id);
                 self.audio.missing_outputs.remove(&deleted_id);
@@ -1000,18 +1018,75 @@ impl Console {
                     return Err(e);
                 }
             }
+            Action::SetInsertSidechain {
+                channel_idx: i,
+                slot_idx: j,
+                source,
+            } => {
+                let key = (s.channels[i].id, j);
+                if let Some(id) = source {
+                    if id == key.0 {
+                        return Err("Choose a different channel for the sidechain".into());
+                    }
+                    if !s.channels.iter().any(|c| c.id == id) {
+                        return Err("Sidechain source no longer exists".into());
+                    }
+                    if (self.audio.live.is_none() && self.audio.sandbox_vst3)
+                        || s.channels[i].chain.slots[j].format
+                            != astral_plugin_host::PluginFormat::Vst3
+                        || (self.audio.live.is_some() && !self.audio.has_sidechain(key))
+                    {
+                        return Err(
+                            "Sidechain requires an in-process VST3 with an auxiliary input".into(),
+                        );
+                    }
+                }
+                let previous = self.audio.sidechains.remove(&key);
+                if let Some(id) = source {
+                    self.audio.sidechains.insert(key, id);
+                }
+                if let Err(err) = self.audio.route(s) {
+                    self.audio.sidechains.remove(&key);
+                    if let Some(id) = previous {
+                        self.audio.sidechains.insert(key, id);
+                    }
+                    return Err(format!("Cannot set sidechain: {err}. Choose another source or remove the conflicting send.").into());
+                }
+            }
             Action::ReloadInsert(i, j) => self.audio.reload_insert(&s.channels[i], j)?,
             Action::Remove(i, j) => {
+                self.audio.shift_sources(s.channels[i].id, j, false);
                 s.channels[i].chain.slots.remove(j);
                 self.audio.refresh(s, &self.index, &[i])?;
             }
             Action::Drop(payload, i, at) => {
                 match payload {
-                    Drag::Slot(from, j) => move_slot(s, from, j, i, at),
-                    Drag::Plugin(p) => s.channels[i]
-                        .chain
-                        .slots
-                        .insert(at, PresetSlot::new(&self.index[p])),
+                    Drag::Slot(from, j) => {
+                        let src = s.channels[from].id;
+                        let dst = s.channels[i].id;
+                        let dest = at.min(s.channels[i].chain.slots.len() - usize::from(from == i));
+                        let source = self.audio.sidechains.get(&(src, j)).copied();
+                        self.audio.shift_sources(src, j, false);
+                        self.audio.shift_sources(dst, dest, true);
+                        move_slot(s, from, j, i, at);
+                        if let Some(id) = source {
+                            self.audio.sidechains.insert((dst, dest), id);
+                            if let Err(e) = self.audio.validate_sources(s) {
+                                move_slot(s, i, dest, from, j);
+                                self.audio.shift_sources(dst, dest, false);
+                                self.audio.shift_sources(src, j, true);
+                                self.audio.sidechains.insert((src, j), id);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    Drag::Plugin(p) => {
+                        self.audio.shift_sources(s.channels[i].id, at, true);
+                        s.channels[i]
+                            .chain
+                            .slots
+                            .insert(at, PresetSlot::new(&self.index[p]));
+                    }
                     _ => return Ok(()),
                 }
                 if let Drag::Slot(from, _) = payload
@@ -1686,6 +1761,9 @@ fn service(app: AppHandle) {
     loop {
         let mut c = locked(&app);
         let console = &mut *c;
+        if let Err(err) = console.audio.service_routes(&console.session) {
+            console.engine_error = Some(err.to_string());
+        }
         let (changed, dirty) = console.audio.sync_sandboxes(&mut console.session);
         if dirty {
             console.mark_dirty();
@@ -1725,8 +1803,6 @@ fn service(app: AppHandle) {
             }
             continue;
         };
-        // Retired audio plans still need off-callback collection in tray mode.
-        live.control.service();
         let current_latency = Some(compute_latency(
             live.sample_rate,
             live.block_size,
@@ -2030,6 +2106,105 @@ mod tests {
             copied_insert: None,
             dirty_since: None,
         }
+    }
+
+    fn sidechain_console() -> Console {
+        let mut c = offline();
+        let vst = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Vst3,
+            name: "Compressor".into(),
+            vendor: "Test".into(),
+            id: "compressor".into(),
+            path: "missing.vst3".into(),
+        });
+        for channel in &mut c.session.channels {
+            channel.chain.slots.push(vst.clone());
+        }
+        c
+    }
+
+    fn set_key(channel_idx: usize, source: u32) -> Action {
+        Action::SetInsertSidechain {
+            channel_idx,
+            slot_idx: 0,
+            source: Some(source),
+        }
+    }
+
+    #[test]
+    fn legacy_state_and_session_default_to_no_sidechain() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-legacy-sc-{}", std::process::id()));
+        let path = dir.join("app_state.json");
+        write_atomic(&path, br#"{"monitor_enabled":false}"#)?;
+        assert!(!AppState::load(&path).monitor_enabled);
+        let session = dir.join("last_session.json");
+        sidechain_console().session.save(&session)?;
+        let mut c = offline();
+        c.audio.load(&mut c.session, None, &session, &[])?;
+        assert_eq!(
+            c.snapshot()["channels"][0]["slots"][0].get("sidechain_source"),
+            Some(&Value::Null)
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn sidechain_round_trips_and_follows_insert() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-sc-{}.json", std::process::id()));
+        let mut c = sidechain_console();
+        c.apply(serde_json::from_value(
+            json!({"SetInsertSidechain":{"channel_idx":0,"slot_idx":0,"source":2}}),
+        )?)?;
+        c.apply(Action::Drop(Drag::Slot(0, 0), 2, 1))?;
+        c.audio.save(&c.session, &path)?;
+        let mut restored = offline();
+        restored
+            .audio
+            .load(&mut restored.session, None, &path, &[])?;
+        std::fs::remove_file(path)?;
+        assert_eq!(
+            restored.snapshot()["channels"][2]["slots"][1]["sidechain_source"],
+            2
+        );
+        restored.apply(Action::Remove(2, 0))?;
+        assert_eq!(restored.audio.sidechains.get(&(3, 0)), Some(&2));
+        restored.apply(Action::SetInsertSidechain {
+            channel_idx: 2,
+            slot_idx: 0,
+            source: None,
+        })?;
+        assert!(restored.audio.sidechains.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn sidechain_feedback_preserves_previous_routes() -> Result {
+        let mut c = sidechain_console();
+        c.apply(set_key(1, 1))?;
+        c.apply(set_key(2, 2))?;
+        let before = c.audio.encode_session(&c.session)?;
+        assert!(c.apply(set_key(1, 2)).is_err());
+        assert!(
+            c.apply(set_key(1, 3))
+                .unwrap_err()
+                .to_string()
+                .contains("feedback")
+        );
+        assert!(c.apply(set_key(0, 3)).is_err()); // Input already sends to Master.
+        assert_eq!(before, c.audio.encode_session(&c.session)?);
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_sidechain_source_clears_dependents() -> Result {
+        let mut c = sidechain_console();
+        c.apply(set_key(0, 2))?;
+        c.apply(set_key(2, 2))?;
+        c.apply(Action::DeleteBus(1))?;
+        assert!(c.audio.sidechains.is_empty());
+        assert!(c.snapshot()["channels"][1]["slots"][0]["sidechain_source"].is_null());
+        Ok(())
     }
 
     #[test]

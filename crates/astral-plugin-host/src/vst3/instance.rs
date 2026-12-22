@@ -365,6 +365,36 @@ impl Instance {
     }
 
     pub fn prepare(&mut self, rate: u32, max: usize) -> Result<(usize, usize, usize)> {
+        self.prepare_buses(rate, max, false)
+            .map(|(config, _)| config)
+    }
+
+    pub(super) fn aux_input(&self) -> Option<super::AuxInput> {
+        // Bus info is owned by the inactive component on the control thread.
+        unsafe {
+            let count = self.component.getBusCount(AUDIO, INPUT).min(64);
+            (1..count).find_map(|index| {
+                let mut info: BusInfo = std::mem::zeroed();
+                if self.component.getBusInfo(AUDIO, INPUT, index, &mut info) != kResultOk
+                    || info.busType != signed(BusTypes_::kAux)
+                    || !matches!(info.channelCount, 1 | 2)
+                {
+                    return None;
+                }
+                Some(super::AuxInput {
+                    index: index as usize,
+                    channels: info.channelCount,
+                })
+            })
+        }
+    }
+
+    pub(super) fn prepare_buses(
+        &mut self,
+        rate: u32,
+        max: usize,
+        playback: bool,
+    ) -> Result<((usize, usize, usize), Option<super::AuxInput>)> {
         self.stop();
         if rate == 0 || max == 0 || max > i32::MAX as usize {
             return Err(Vst3Error::Config);
@@ -397,6 +427,7 @@ impl Instance {
                 outs.as_mut_ptr(),
                 outs.len() as i32,
             );
+            let mut aux = if playback { self.aux_input() } else { None };
             for (dir, count) in [(INPUT, ins.len()), (OUTPUT, outs.len())] {
                 let mut layout = 0;
                 if self.component.getBusCount(AUDIO, dir) != count as i32
@@ -406,6 +437,13 @@ impl Instance {
                     return Err(Vst3Error::Layout);
                 }
                 for i in 0..count {
+                    if dir == INPUT && aux.is_some_and(|bus| bus.index == i) {
+                        if self.component.activateBus(AUDIO, INPUT, i as i32, 1) != kResultOk {
+                            self.component.activateBus(AUDIO, INPUT, i as i32, 0);
+                            aux = None;
+                        }
+                        continue;
+                    }
                     check(
                         self.component
                             .activateBus(AUDIO, dir, i as i32, u8::from(i == 0)),
@@ -430,9 +468,12 @@ impl Instance {
                 return Err(e);
             }
             Ok((
-                ins.len(),
-                outs.len(),
-                self.processor.getLatencySamples() as usize,
+                (
+                    ins.len(),
+                    outs.len(),
+                    self.processor.getLatencySamples() as usize,
+                ),
+                aux,
             ))
         }
     }

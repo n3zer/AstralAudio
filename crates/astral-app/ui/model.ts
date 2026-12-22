@@ -106,6 +106,9 @@ export interface Channel extends Level {
     wet: number;
     bypass: boolean;
     missing: boolean;
+    has_sidechain: boolean;
+    sidechain_source: number | null;
+    sandboxed: boolean;
     sandbox_error: string | null;
     sandbox: { status: "ok" | "reloading" } | { status: "crashed"; reason: string } | null;
     editing: boolean;
@@ -156,6 +159,7 @@ type Action =
   | { Tap: [number, number] }
   | { Disconnect: [number, number] }
   | { Remove: [number, number] }
+  | { SetInsertSidechain: { channel_idx: number; slot_idx: number; source: number | null } }
   | { ReloadInsert: [number, number] }
   | { Rename: [number, string] }
   | { Pin: [number, boolean] }

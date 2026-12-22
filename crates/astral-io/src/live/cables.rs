@@ -1,10 +1,14 @@
 use super::{Consumer, LiveStream, MixerGraph, Producer, RingBuffer};
 use crate::shm::v2::{self, CABLE_COUNT, CableId, Client, SAMPLE_RATE};
 use astral_engine::mixer::{BusId, NodeId};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 use thiserror::Error;
 
 // The device and mixer clocks can deliver their 10 ms periods out of phase.
-// Leave two periods of headroom when starting or recovering an empty ring.
+// Leave two periods of headroom only at startup.
 const PRIME_FRAMES: usize = SAMPLE_RATE as usize / 50;
 static SILENCE: [f32; PRIME_FRAMES * 2] = [0.; PRIME_FRAMES * 2];
 
@@ -67,13 +71,90 @@ impl CableRoutes {
 }
 
 pub(super) struct PoolControl {
+    discarded: Arc<[AtomicU64; CABLE_COUNT]>,
     attach: Producer<Client>,
     attached: bool,
     updates: Producer<CableRoutes>,
     last: CableRoutes,
 }
 
+struct Capture {
+    primed: bool,
+    converter: super::StereoResampler,
+}
+
+impl Capture {
+    fn new() -> Result<Self, super::InvalidRate> {
+        Ok(Self {
+            primed: false,
+            converter: super::StereoResampler::new(SAMPLE_RATE, SAMPLE_RATE)?,
+        })
+    }
+
+    fn write(
+        &mut self,
+        mut free: usize,
+        source: Option<(&[f32], &[f32])>,
+        n: usize,
+        scratch: &mut [f32],
+        discarded: &AtomicU64,
+        mut publish: impl FnMut(&[f32]) -> usize,
+    ) {
+        if !self.primed {
+            // The driver resets the ring before acknowledging a new generation.
+            if free != v2::CAPACITY || publish(&SILENCE) != PRIME_FRAMES {
+                return;
+            }
+            self.primed = true;
+            free -= PRIME_FRAMES;
+        }
+        let count = self.resample(v2::CAPACITY - free, source, n, scratch);
+        // These totals publish no audio or state. Count frames before clipping
+        // the request, since the SHM ring only sees the accepted prefix.
+        if count > free {
+            discarded.fetch_add((count - free) as u64, Relaxed);
+        }
+        let requested = count.min(free);
+        if let Some(buf) = scratch.get(..requested * 2) {
+            let written = publish(buf);
+            if written < requested {
+                discarded.fetch_add((requested - written) as u64, Relaxed);
+            }
+        }
+    }
+
+    fn resample(
+        &mut self,
+        filled: usize,
+        source: Option<(&[f32], &[f32])>,
+        n: usize,
+        scratch: &mut [f32],
+    ) -> usize {
+        // The converter smooths fill error per sample (250 ms EMA, ±1000 ppm).
+        // Its midpoint is the target. High fill consumes more input per output.
+        self.converter.update_fill(filled, 2 * PRIME_FRAMES);
+        let (left, right) = source.unwrap_or_default();
+        let mut input = left
+            .iter()
+            .zip(right)
+            .map(|(&l, &r)| [l, r])
+            .chain(std::iter::repeat([0.; 2]))
+            .take(n);
+        let mut count = 0;
+        for frame in scratch.as_chunks_mut::<2>().0 {
+            let Some(pair) = self.converter.next_frame(|| input.next()) else {
+                break;
+            };
+            *frame = pair;
+            count += 1;
+        }
+        count
+    }
+}
+
 pub(super) struct PlaybackPool {
+    discarded: Arc<[AtomicU64; CABLE_COUNT]>,
+    capture: [Option<Capture>; CABLE_COUNT],
     attach: Consumer<Client>,
     client: Option<Client>,
     updates: Consumer<CableRoutes>,
@@ -84,24 +165,37 @@ pub(super) struct PlaybackPool {
 pub(super) fn pool(block: usize) -> (PoolControl, PlaybackPool) {
     let (attach, rx) = RingBuffer::new(1);
     let (updates, plans) = RingBuffer::new(16);
+    let discarded = Arc::new(Default::default());
     (
         PoolControl {
+            discarded: Arc::clone(&discarded),
             attach,
             attached: false,
             updates,
             last: CableRoutes::default(),
         },
         PlaybackPool {
+            discarded,
+            capture: std::array::from_fn(|_| Capture::new().ok()),
             attach: rx,
             client: None,
             updates: plans,
             routes: CableRoutes::default(),
-            scratch: vec![0.; block * 2],
+            // At the minimum step (0.999), allow one extra fractional crossing.
+            scratch: vec![0.; (block + block.div_ceil(999) + 1) * 2],
         },
     )
 }
 
 impl LiveStream {
+    /// Post-resampling capture frames discarded per cable since stream start.
+    pub fn discarded_capture_frames(&self) -> [u64; CABLE_COUNT] {
+        self.cables
+            .discarded
+            .each_ref()
+            .map(|total| total.load(Relaxed))
+    }
+
     pub fn route_cables(&mut self, routes: CableRoutes) -> Result<(), CableError> {
         self.cables.publish(routes, self.sample_rate)
     }
@@ -148,6 +242,7 @@ impl PlaybackPool {
                 };
                 // Reset queued samples when ownership changes, even for a duplex slot.
                 client.set_enabled(id, false);
+                self.capture[i] = Capture::new().ok();
                 client.set_enabled(id, new != Binding::default());
             }
             self.routes = next;
@@ -184,25 +279,124 @@ impl PlaybackPool {
             let Some(id) = CableId::new(i as u8) else {
                 continue;
             };
-            let mut free = client.capture_free_frames(id);
-            if free == v2::CAPACITY {
-                let prime = PRIME_FRAMES.min(free.saturating_sub(n));
-                free -= client.write_capture_frames(id, &SILENCE[..prime * 2]);
-            }
-            let count = n.min(free);
-            let Some(buf) = self.scratch.get_mut(..count * 2) else {
+            let Some(state) = &mut self.capture[i] else {
                 continue;
             };
-            buf.fill(0.);
-            if let Some((l, r)) = slot.capture.and_then(|bus| graph.bus_output(bus)) {
-                for (frame, (&l, &r)) in buf.as_chunks_mut::<2>().0.iter_mut().zip(l.iter().zip(r))
-                {
-                    frame[0] = l;
-                    frame[1] = r;
-                }
-            }
-            client.write_capture_frames(id, buf);
+            state.write(
+                client.capture_free_frames(id),
+                slot.capture.and_then(|bus| graph.bus_output(bus)),
+                n,
+                &mut self.scratch,
+                &self.discarded[i],
+                |buf| client.write_capture_frames(id, buf),
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_minutes_of_capture_drift() -> Result<(), super::super::InvalidRate> {
+        const BLOCK: usize = 256;
+        let signal = [0.25; BLOCK];
+        for ppm in [-200, -100, -50, 50, 100, 200] {
+            let mut state = Capture::new()?;
+            let mut scratch = [0.; (BLOCK + 2) * 2];
+            let discarded = AtomicU64::new(0);
+            let mut filled = 0;
+            let mut primes = 0;
+            let mut elapsed = 0_u64;
+            let rate = (1_000_000 + ppm) as u64;
+            for _ in 0..(180 * SAMPLE_RATE as usize / BLOCK) {
+                state.write(
+                    v2::CAPACITY - filled,
+                    Some((&signal, &signal)),
+                    BLOCK,
+                    &mut scratch,
+                    &discarded,
+                    |buf| {
+                        let frames = buf.len() / 2;
+                        if frames == PRIME_FRAMES {
+                            primes += 1;
+                            assert_eq!(buf, SILENCE);
+                        }
+                        filled += frames;
+                        frames
+                    },
+                );
+                // Independent 1 ms driver ticks, with integer fractional carry.
+                elapsed += BLOCK as u64 * 1_000_000;
+                let consumed = elapsed / (48 * rate) * 48;
+                elapsed %= 48 * rate;
+                assert!(filled >= consumed as usize, "underrun at {ppm} ppm");
+                filled -= consumed as usize;
+                assert!((600..=1320).contains(&filled), "{ppm} ppm: {filled}");
+            }
+            assert_eq!(primes, 1);
+            assert_eq!(discarded.load(Relaxed), 0);
+            assert!((state.converter.drift_ppm() - f64::from(ppm)).abs() < 10.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stereo_phase_and_impulse_isolation() -> Result<(), super::super::InvalidRate> {
+        let mut state = Capture::new()?;
+        let signal: [f32; 256] = std::array::from_fn(|i| (i as f32 * 0.1).sin());
+        let mut scratch = [0.; 516];
+        for _ in 0..64 {
+            let n = state.resample(0, Some((&signal, &signal)), 256, &mut scratch);
+            assert!(
+                scratch[..n * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == p[1])
+            );
+        }
+        let mut left = [0.; 256];
+        let mut right = [0.; 256];
+        left[32] = 1.;
+        right[192] = 1.;
+        let n = state.resample(0, Some((&left, &right)), 256, &mut scratch);
+        let mut peaks = [0_f32; 2];
+        for (i, pair) in scratch[..n * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .skip(6)
+        {
+            for (ch, expected) in [34, 194].into_iter().enumerate() {
+                if i.abs_diff(expected) > 3 {
+                    assert_eq!(pair[ch], 0.);
+                }
+                peaks[ch] = peaks[ch].max(pair[ch]);
+            }
+        }
+        assert!(peaks.iter().all(|&peak| peak > 0.4));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_after_startup_and_discarded_frames() -> Result<(), super::super::InvalidRate> {
+        let mut state = Capture::new()?;
+        let discarded = AtomicU64::new(0);
+        let mut scratch = [0.; 36];
+        let mut published = 0;
+        for free in [0, v2::CAPACITY, v2::CAPACITY, 0, 5] {
+            state.write(free, None, 16, &mut scratch, &discarded, |buf| {
+                published += buf.len() / 2;
+                buf.len() / 2
+            });
+        }
+        // The second empty ring yields one extra interpolated frame, no new prime.
+        assert_eq!(published, PRIME_FRAMES + 16 + 17 + 5);
+        assert_eq!(discarded.load(Relaxed), 16 + 11);
+        Ok(())
     }
 }
 
@@ -273,7 +467,8 @@ fn duplex_mix_mic_fanout_and_isolated_toggle() -> Result<(), Box<dyn std::error:
         assert_eq!(server.read_capture_frames(id, &mut out), 0);
     }
     let generation = v2::probe()?.slots[7].command;
-    for (routes, enabled) in [(all, true), (base, false), (all, true)] {
+    for (routes, enabled, rearmed) in [(all, true, false), (base, false, false), (all, true, true)]
+    {
         control.publish(routes, 48000)?;
         for _ in 0..4 {
             tx.push([0.25, -0.25])?;
@@ -291,19 +486,22 @@ fn duplex_mix_mic_fanout_and_isolated_toggle() -> Result<(), Box<dyn std::error:
             tx.push([0.25, -0.25])?;
         }
         render();
-        for id in [a, b, c] {
+        // Only A changes generation. B and C must stay live even after draining.
+        if rearmed {
             let mut silence = [1.; PRIME_FRAMES * 2];
-            server.read_capture_frames(id, &mut silence);
+            assert_eq!(server.read_capture_frames(a, &mut silence), PRIME_FRAMES);
             assert_eq!(silence, SILENCE);
         }
         assert_eq!(
             server.read_capture_frames(a, &mut out),
             if enabled { 4 } else { 0 }
         );
-        assert_eq!(out, if enabled { [0.375; 8] } else { [0.; 8] });
+        // The cubic converter delays by two source frames.
+        let target = if enabled { 0.375 } else { 0. };
+        assert!(out[4..].iter().all(|x| (x - target).abs() < 1e-5));
         for id in [b, c] {
             assert_eq!(server.read_capture_frames(id, &mut out), 4);
-            for (&sample, target) in out.iter().zip([0.25, -0.25].into_iter().cycle()) {
+            for (&sample, target) in out[4..].iter().zip([0.25, -0.25].into_iter().cycle()) {
                 assert!((sample - target).abs() < 1e-5);
             }
         }

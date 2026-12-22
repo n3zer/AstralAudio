@@ -15,6 +15,15 @@ use thiserror::Error;
 pub trait AudioPlugin: Send + Sync {
     fn prepare(&mut self, sample_rate: u32, max_block_size: usize);
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
+    /// The mixer calls this only for routed inserts. Stereo effects may ignore the key.
+    fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        self.process(left, right);
+    }
     fn latency_samples(&self) -> usize;
     fn reset(&mut self);
     /// Called off-thread when retaining a processor across a stream shutdown.
@@ -160,6 +169,15 @@ impl FxChain {
     }
 
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) -> Result<(), ChainError> {
+        self.process_slots(left, right, |_| None)
+    }
+
+    fn process_slots<'a>(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: impl Fn(usize) -> Option<(&'a [f32], &'a [f32])>,
+    ) -> Result<(), ChainError> {
         let n = left.len();
         if right.len() != n || n > self.dry_left.len() {
             return Err(ChainError::InvalidBlock);
@@ -169,9 +187,13 @@ impl FxChain {
         }
         let dry_l = &mut self.dry_left[..n];
         let dry_r = &mut self.dry_right[..n];
-        for slot in &mut self.slots {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(plugin) = slot.plugin.as_mut() else {
                 continue;
+            };
+            let mut process = |l: &mut [f32], r: &mut [f32]| match sidechain(index) {
+                Some(key) => plugin.process_with_sidechain(l, r, Some(key)),
+                None => plugin.process(l, r),
             };
             let wet = if slot.controls.bypass.load(Ordering::Relaxed) {
                 0.
@@ -194,7 +216,7 @@ impl FxChain {
                         dry_l.copy_from_slice(left);
                         dry_r.copy_from_slice(right);
                     }
-                    plugin.process(left, right);
+                    process(left, right);
                 }
                 if pump || slot.latency != 0 {
                     left.copy_from_slice(dry_l);
@@ -203,10 +225,10 @@ impl FxChain {
                 continue;
             }
             if wet == 1. {
-                plugin.process(left, right);
+                process(left, right);
                 continue;
             }
-            plugin.process(left, right);
+            process(left, right);
             for (out, dry) in left
                 .iter_mut()
                 .chain(right.iter_mut())

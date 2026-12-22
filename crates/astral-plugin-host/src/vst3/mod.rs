@@ -126,7 +126,45 @@ pub(crate) fn inspect(path: PathBuf) -> Result<Vec<PluginInfo>> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct AuxInput {
+    index: usize,
+    channels: i32,
+}
+
+struct AuxBuffers {
+    bus: AuxInput,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    silent: bool,
+}
+
+impl AuxBuffers {
+    // VST3 supplies writable pointers even for inputs. Isolate the borrowed
+    // source and clear every disconnected block, including after a live feed.
+    fn fill(&mut self, n: usize, source: Option<(&[f32], &[f32])>) {
+        let left = &mut self.left[..n];
+        let right = &mut self.right[..n];
+        let Some((l, r)) = source.filter(|(l, r)| l.len() == n && r.len() == n) else {
+            left.fill(0.);
+            right.fill(0.);
+            self.silent = true;
+            return;
+        };
+        self.silent = false;
+        if self.bus.channels == 1 {
+            for ((out, l), r) in left.iter_mut().zip(l).zip(r) {
+                *out = 0.5 * l + 0.5 * r;
+            }
+        } else {
+            left.copy_from_slice(l);
+            right.copy_from_slice(r);
+        }
+    }
+}
+
 struct Buffers {
+    aux: Option<AuxBuffers>,
     inputs: Vec<AudioBusBuffers>,
     outputs: Vec<AudioBusBuffers>,
     data: ProcessData,
@@ -143,6 +181,7 @@ impl Buffers {
             ..unsafe { std::mem::zeroed() }
         };
         Self {
+            aux: None,
             inputs: vec![empty; ins],
             outputs: vec![empty; outs],
             data,
@@ -169,6 +208,16 @@ impl Buffers {
         };
         *input = stereo(src.as_mut_ptr());
         *output = stereo(dst.as_mut_ptr());
+        let mut channels;
+        if let Some(aux) = &mut self.aux {
+            channels = [aux.left.as_mut_ptr(), aux.right.as_mut_ptr()];
+            let bus = &mut self.inputs[aux.bus.index];
+            *bus = stereo(channels.as_mut_ptr());
+            bus.numChannels = aux.bus.channels;
+            if aux.silent {
+                bus.silenceFlags = (1 << bus.numChannels) - 1;
+            }
+        }
         let mut data = self.data;
         data.numSamples = left.len() as i32;
         data.inputs = self.inputs.as_mut_ptr();
@@ -235,6 +284,7 @@ pub struct Vst3Plugin {
     parameters: Vec<Parameter>,
     processor: Option<ComPtr<IAudioProcessor>>,
     buffers: Option<Buffers>,
+    has_sidechain: bool,
     config: (u32, usize),
     latency: usize,
     failed: Arc<AtomicBool>,
@@ -246,6 +296,7 @@ impl Vst3Plugin {
         let id = id.map(str::to_owned);
         control(move |state| {
             let (instance, info) = Instance::new(state.module(path)?, id.as_deref())?;
+            let has_sidechain = instance.aux_input().is_some();
             let parameters = instance.parameters();
             instance.init_edits(&parameters);
             let processor = Some(instance.processor.clone());
@@ -262,6 +313,7 @@ impl Vst3Plugin {
                 parameters,
                 processor,
                 buffers: None,
+                has_sidechain,
                 config: (0, 0),
                 latency: 0,
                 failed: Arc::default(),
@@ -382,21 +434,49 @@ impl Vst3Plugin {
         self.buffers = None;
         self.latency = 0;
         let key = self.key;
-        let (ins, outs, latency) = control(move |state| {
+        self.has_sidechain = false;
+        let ((ins, outs, latency), aux) = control(move |state| {
             state
                 .instances
                 .get_mut(&key)
                 .ok_or(Vst3Error::Missing)?
-                .prepare(rate, max)
+                .prepare_buses(rate, max, true)
         })?;
-        self.buffers = Some(Buffers::new(ins, outs));
-        self.config = (rate, max);
+        self.install_buffers(rate, max, ins, outs, aux);
         self.latency = latency;
         self.failed.store(false, Ordering::Relaxed);
         Ok(())
     }
+
+    fn install_buffers(
+        &mut self,
+        rate: u32,
+        max: usize,
+        ins: usize,
+        outs: usize,
+        aux: Option<AuxInput>,
+    ) {
+        let mut buffers = Buffers::new(ins, outs);
+        buffers.aux = aux.map(|bus| AuxBuffers {
+            bus,
+            left: vec![0.; max],
+            right: vec![0.; max],
+            silent: true,
+        });
+        self.has_sidechain = aux.is_some();
+        self.buffers = Some(buffers);
+        self.config = (rate, max);
+    }
 }
 impl AudioPlugin for Vst3Plugin {
+    fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        Vst3Plugin::process_with_sidechain(self, left, right, sidechain);
+    }
     fn suspend(&mut self) {
         self.tap.stop();
     }
@@ -415,12 +495,32 @@ impl AudioPlugin for Vst3Plugin {
         }
     }
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_with_sidechain(left, right, None);
+    }
+}
+
+impl Vst3Plugin {
+    /// Advertised at load time, confirmed by bus activation during preparation.
+    pub fn has_sidechain(&self) -> bool {
+        self.has_sidechain
+    }
+
+    /// Process the main stereo block in place. Missing or mismatched inputs are silent.
+    pub fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
         if left.is_empty()
             || left.len() != right.len()
             || left.len() > self.config.1
             || self.failed.load(Ordering::Relaxed)
         {
             return;
+        }
+        if let Some(aux) = self.buffers.as_mut().and_then(|b| b.aux.as_mut()) {
+            aux.fill(left.len(), sidechain);
         }
         self.tap.capture(self.config.0, left, right);
         if let (Some(buffers), Some(processor)) = (&mut self.buffers, &self.processor)
@@ -447,6 +547,9 @@ impl Drop for Vst3Plugin {
         });
     }
 }
+
+#[cfg(test)]
+mod sidechain_tests;
 
 #[cfg(test)]
 mod tests {
@@ -481,6 +584,30 @@ mod tests {
         assert_eq!(left, [0.5, 1.]);
         assert_eq!(right, [-0.5, -1.]);
     }
+    #[test]
+    #[ignore = "requires ASTRAL_PRO_Q4 pointing to a trusted Pro-Q 4 VST3"]
+    fn pro_q_sidechain() -> Result<()> {
+        let path = std::env::var_os("ASTRAL_PRO_Q4").ok_or(Vst3Error::Missing)?;
+        let mut plugin = Vst3Plugin::load(Path::new(&path), None)?;
+        plugin.try_prepare(48000, 256)?;
+        assert!(plugin.has_sidechain());
+        let signal: [f32; 256] = std::array::from_fn(|i| (i as f32 * 0.1).sin() * 0.1);
+        let mut audible = false;
+        for _ in 0..32 {
+            let (mut l, mut r) = (signal, signal);
+            AudioPlugin::process_with_sidechain(
+                &mut plugin,
+                &mut l,
+                &mut r,
+                Some((&signal, &signal)),
+            );
+            assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+            audible |= l.iter().chain(&r).any(|x| x.abs() > 0.001);
+        }
+        assert!(audible && !plugin.failed.load(Ordering::Relaxed));
+        Ok(())
+    }
+
     #[test]
     fn lifecycle_jobs_share_a_dedicated_thread() -> Result<()> {
         let first = control(|_| Ok(std::thread::current().id()))?;

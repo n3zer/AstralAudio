@@ -160,6 +160,7 @@ use plan::Plan;
 /// Mixer edits are published by MixerControl::service together with their PDC.
 pub struct MixerFxControl {
     publisher: ChainPublisher,
+    slots: usize,
     latency: usize,
     staged: Option<Arc<FxChain>>,
     retired: Option<Arc<FxChain>>,
@@ -301,7 +302,7 @@ impl Route {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RoutingError {
-    #[error("route references a missing node")]
+    #[error("route references a missing node, missing insert, or duplicate sidechain")]
     InvalidRoute,
     #[error("routing would create a feedback loop")]
     Cycle,
@@ -315,6 +316,7 @@ struct Layout {
     groups: usize,
     outputs: usize,
     max_delay: usize,
+    capacity: usize,
 }
 
 impl Layout {
@@ -328,7 +330,16 @@ impl Layout {
     }
 }
 
+/// Post-fader key for one zero-based insert position. Does not mix into the main signal.
+#[derive(Clone, Copy, Debug)]
+pub struct SidechainRoute {
+    pub source: NodeId,
+    pub destination: NodeId,
+    pub slot: usize,
+}
+
 pub struct MixerControl {
+    sidechains: Vec<SidechainRoute>,
     pub strips: Box<[NodeControl]>,
     pub groups: Box<[NodeControl]>,
     pub buses: Box<[NodeControl]>,
@@ -363,12 +374,27 @@ impl MixerControl {
 
     /// Submit a complete snapshot. Keep cloned send handles for live edits.
     pub fn route(&mut self, routes: Vec<Route>) -> Result<(), RoutingError> {
-        let layout = self.layout;
-        let plan = Plan::compile(layout, &routes, self.controls().map(|node| node.fx.latency))?;
+        self.route_with_sidechains(routes, self.sidechains.clone())
+    }
+
+    /// Replace sends and sidechains atomically. Keys follow slot positions across
+    /// chain replacements and disconnect when their position disappears.
+    pub fn route_with_sidechains(
+        &mut self,
+        routes: Vec<Route>,
+        sidechains: Vec<SidechainRoute>,
+    ) -> Result<(), RoutingError> {
+        let plan = Plan::compile(
+            self.layout,
+            &routes,
+            &sidechains,
+            self.controls().map(|node| (node.fx.latency, node.fx.slots)),
+        )?;
         let pdc_latency = plan.max_latency;
         self.ready.push(plan).map_err(|_| RoutingError::Busy)?;
         self.pdc_latency = pdc_latency;
         self.routes = routes;
+        self.sidechains = sidechains;
         Ok(())
     }
 
@@ -387,22 +413,35 @@ impl MixerControl {
         if !changed || self.ready.is_full() {
             return;
         }
-        let latencies: Vec<_> = self
+        let configs: Vec<_> = self
             .controls()
             .map(|node| {
                 node.fx
                     .staged
                     .as_ref()
-                    .map_or(node.fx.latency, |fx| fx.latency_samples())
+                    .map_or((node.fx.latency, node.fx.slots), |fx| {
+                        (fx.latency_samples(), fx.slots.len())
+                    })
             })
             .collect();
-        let Ok(mut plan) = Plan::compile(self.layout, &self.routes, latencies.into_iter()) else {
+        self.sidechains.retain(|route| {
+            self.layout
+                .index(route.destination)
+                .is_ok_and(|i| route.slot < configs[i].1)
+        });
+        let Ok(mut plan) = Plan::compile(
+            self.layout,
+            &self.routes,
+            &self.sidechains,
+            configs.into_iter(),
+        ) else {
             return;
         };
         for (node, slot) in self.controls().zip(&mut plan.chains) {
             *slot = node.fx.staged.take();
             if let Some(chain) = slot {
                 node.fx.latency = chain.latency_samples();
+                node.fx.slots = chain.slots.len();
             }
         }
         let pdc_latency = plan.max_latency;
@@ -448,6 +487,7 @@ impl MixerGraph {
             groups: groups.len(),
             outputs: buses.len(),
             max_delay,
+            capacity,
         };
         if buses.is_empty() {
             return Err(ChainError::Incompatible);
@@ -480,6 +520,7 @@ impl MixerGraph {
                         solo_pass: false,
                     });
                     let fx = MixerFxControl {
+                        slots: chain.slots.len(),
                         publisher: ChainPublisher::new((rate, capacity)),
                         latency: chain.latency_samples(),
                         staged: None,
@@ -515,6 +556,7 @@ impl MixerGraph {
                 ready,
                 retired,
                 routes: vec![],
+                sidechains: vec![],
                 layout,
             },
             Self {
