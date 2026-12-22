@@ -29,20 +29,94 @@ pub const fn should_rebind_on_default_change(backend: AudioBackend) -> bool {
     matches!(backend, AudioBackend::Wasapi)
 }
 
+#[cfg(any(test, all(feature = "asio", windows)))]
+fn normalize_driver_names(mut names: Vec<String>) -> Vec<String> {
+    names.retain(|n| !n.trim().is_empty());
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
+/// Enumerate installed ASIO driver names from `HKLM\SOFTWARE\ASIO` without loading
+/// any third-party ASIO COM DLL (which would disrupt a live process-global driver).
+#[cfg(all(feature = "asio", windows))]
+fn enumerate_asio_registry() -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
+        System::Registry::{
+            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+        },
+    };
+
+    struct RegKey(HKEY);
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    const SUBKEY: &[u16] = &[
+        b'S' as u16,
+        b'O' as u16,
+        b'F' as u16,
+        b'T' as u16,
+        b'W' as u16,
+        b'A' as u16,
+        b'R' as u16,
+        b'E' as u16,
+        b'\\' as u16,
+        b'A' as u16,
+        b'S' as u16,
+        b'I' as u16,
+        b'O' as u16,
+        0,
+    ];
+    let mut raw: HKEY = std::ptr::null_mut();
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, SUBKEY.as_ptr(), 0, KEY_READ, &mut raw) };
+    if status != ERROR_SUCCESS || raw.is_null() {
+        return Vec::new();
+    }
+    let _key = RegKey(raw);
+    let mut names = Vec::new();
+    let mut buf = [0u16; 512];
+    let mut index = 0u32;
+    loop {
+        let mut len = buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                raw,
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != ERROR_SUCCESS {
+            index = index.saturating_add(1);
+            continue;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+        index = index.saturating_add(1);
+    }
+    normalize_driver_names(names)
+}
+
 /// Enumerate installed ASIO driver names. Returns an empty list without `--features asio`.
 pub fn list_asio_drivers() -> Vec<String> {
-    #[cfg(feature = "asio")]
+    #[cfg(all(feature = "asio", windows))]
     {
-        use cpal::traits::{DeviceTrait, HostTrait};
-        let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) else {
-            return Vec::new();
-        };
-        let Ok(devices) = host.devices() else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = devices.filter_map(|d| d.name().ok()).collect();
-        names.sort_by_key(|n| n.to_lowercase());
-        names
+        enumerate_asio_registry()
+    }
+    #[cfg(all(feature = "asio", not(windows)))]
+    {
+        Vec::new()
     }
     #[cfg(not(feature = "asio"))]
     {
@@ -78,6 +152,26 @@ mod tests {
         assert_eq!(AudioBackend::Wasapi.as_str(), "wasapi");
         assert_eq!(AudioBackend::Asio.as_str(), "asio");
         Ok(())
+    }
+
+    #[test]
+    fn asio_driver_normalization_sorts_dedups_and_drops_blanks() {
+        let out = normalize_driver_names(vec![
+            "Komplete Audio ASIO Driver".into(),
+            " ".into(),
+            "FL Studio ASIO".into(),
+            "fl studio asio".into(),
+        ]);
+        assert_eq!(out, vec!["FL Studio ASIO", "Komplete Audio ASIO Driver"]);
+    }
+
+    #[cfg(all(feature = "asio", windows))]
+    #[test]
+    fn asio_registry_enumeration_does_not_load_drivers_or_crash() {
+        // Safe to call repeatedly even with an ASIO driver installed/active (no LoadLibrary/ASIOInit).
+        let first = list_asio_drivers();
+        let second = list_asio_drivers();
+        assert_eq!(first, second);
     }
 
     #[test]
