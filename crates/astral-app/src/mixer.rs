@@ -1169,11 +1169,15 @@ impl Console {
                     if !s.channels.iter().any(|c| c.id == id) {
                         return Err("Sidechain source no longer exists".into());
                     }
-                    if s.channels[i].chain.slots[j].format != astral_plugin_host::PluginFormat::Vst3
-                        || (self.audio.live.is_some() && !self.audio.has_sidechain(key))
+                    if !matches!(
+                        s.channels[i].chain.slots[j].format,
+                        astral_plugin_host::PluginFormat::Vst3
+                            | astral_plugin_host::PluginFormat::Clap
+                    ) || (self.audio.live.is_some() && !self.audio.has_sidechain(key))
                     {
                         return Err(
-                            "Sidechain requires a VST3 insert with an auxiliary input".into()
+                            "Sidechain requires a VST3 or CLAP insert with an auxiliary input"
+                                .into(),
                         );
                     }
                 }
@@ -2646,6 +2650,50 @@ mod tests {
         c.apply(Action::DeleteBus(1))?;
         assert!(c.audio.sidechains.is_empty());
         assert!(c.snapshot()["channels"][1]["slots"][0]["sidechain_source"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn clap_sidechain_routing_persists_and_rejects_cycles() -> Result {
+        let path = std::env::temp_dir().join(format!("astral-sc-clap-{}.json", std::process::id()));
+        let mut c = offline();
+        let clap = PresetSlot::new(&PluginInfo {
+            format: astral_plugin_host::PluginFormat::Clap,
+            name: "Clap Comp".into(),
+            vendor: "Test".into(),
+            id: "clap.comp".into(),
+            path: "missing.clap".into(),
+        });
+        for channel in &mut c.session.channels {
+            channel.chain.slots.push(clap.clone());
+        }
+        c.apply(set_key(1, 1))?;
+        c.apply(set_key(2, 2))?;
+        let before = c.audio.encode_session(&c.session)?;
+        assert!(c.apply(set_key(1, 2)).is_err());
+        assert!(
+            c.apply(set_key(1, 3))
+                .unwrap_err()
+                .to_string()
+                .contains("feedback")
+        );
+        assert!(c.apply(set_key(0, 3)).is_err());
+        assert_eq!(before, c.audio.encode_session(&c.session)?);
+
+        c.audio.save(&c.session, &path)?;
+        let mut restored = offline();
+        restored
+            .audio
+            .load(&mut restored.session, None, &path, &[])?;
+        std::fs::remove_file(path)?;
+        assert_eq!(
+            restored.snapshot()["channels"][1]["slots"][0]["sidechain_source"],
+            1
+        );
+        assert_eq!(
+            restored.snapshot()["channels"][2]["slots"][0]["sidechain_source"],
+            2
+        );
         Ok(())
     }
 

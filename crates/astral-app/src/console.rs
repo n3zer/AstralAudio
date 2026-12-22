@@ -656,7 +656,7 @@ impl Audio {
     }
     pub fn has_sidechain(&self, key: (u32, usize)) -> bool {
         match self.slots.get(&key) {
-            Some((_, Editor::Vst3(_, true))) => true,
+            Some((_, Editor::Vst3(_, true) | Editor::Clap(_, true))) => true,
             Some((_, Editor::Sandbox(handle))) => handle.has_sidechain(),
             _ => false,
         }

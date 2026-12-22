@@ -1,7 +1,7 @@
 use crate::{Parameter, PluginInfo, scan};
 use astral_engine::AudioPlugin;
 use clack_extensions::{
-    audio_ports::{AudioPortInfoBuffer, PluginAudioPorts},
+    audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts},
     latency::PluginLatency,
     params::{
         HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags,
@@ -95,34 +95,211 @@ type Processor = StartedPluginAudioProcessor<Host>;
 struct Exclusive(Processor);
 unsafe impl Sync for Exclusive {}
 
+const MAX_PORTS: usize = 64;
+const MAX_EXTRA_CHANNELS: usize = 64;
+const MAX_INPUT_CHANNELS: usize = 2 + 2 + MAX_EXTRA_CHANNELS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PortSpec {
+    id: ClapId,
+    channel_count: u32,
+    is_main: bool,
+    in_place_pair: Option<ClapId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AuxInput {
+    index: usize,
+    channels: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputPortLayout {
+    channel_counts: Vec<u32>,
+    aux: Option<AuxInput>,
+    in_place: bool,
+}
+
+struct AuxBuffers {
+    bus: AuxInput,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    silent: bool,
+}
+
+impl AuxBuffers {
+    fn new(bus: AuxInput, max: usize) -> Self {
+        Self {
+            bus,
+            left: vec![0.; max],
+            right: if bus.channels == 2 {
+                vec![0.; max]
+            } else {
+                Vec::new()
+            },
+            silent: true,
+        }
+    }
+
+    // Isolate the borrowed key source and clear every disconnected block.
+    fn fill(&mut self, n: usize, source: Option<(&[f32], &[f32])>) -> bool {
+        let Some(left) = self.left.get_mut(..n) else {
+            return false;
+        };
+        let is_stereo = self.bus.channels == 2;
+        if is_stereo && self.right.len() < n {
+            return false;
+        }
+        let Some((l, r)) = source.filter(|(l, r)| l.len() == n && r.len() == n) else {
+            left.fill(0.);
+            if is_stereo {
+                self.right[..n].fill(0.);
+            }
+            self.silent = true;
+            return true;
+        };
+        self.silent = false;
+        if is_stereo {
+            left.copy_from_slice(l);
+            self.right[..n].copy_from_slice(r);
+        } else {
+            for ((out, l), r) in left.iter_mut().zip(l).zip(r) {
+                *out = 0.5 * l + 0.5 * r;
+            }
+        }
+        true
+    }
+}
+
+struct Buffers {
+    layout: InputPortLayout,
+    scratch: [Vec<f32>; 2],
+    aux: Option<AuxBuffers>,
+    // Dedicated zeroed planes for additional non-main, non-aux input ports.
+    extra_planes: Vec<Vec<f32>>,
+}
+
+impl Buffers {
+    fn new(layout: InputPortLayout, max: usize) -> Self {
+        let scratch = if layout.in_place {
+            [Vec::new(), Vec::new()]
+        } else {
+            [vec![0.; max], vec![0.; max]]
+        };
+        let aux = layout.aux.map(|bus| AuxBuffers::new(bus, max));
+        let extra_channels: usize = layout
+            .channel_counts
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != 0 && layout.aux.is_none_or(|a| a.index != i))
+            .map(|(_, &c)| c as usize)
+            .sum();
+        let extra_planes = (0..extra_channels).map(|_| vec![0.; max]).collect();
+        Self {
+            layout,
+            scratch,
+            aux,
+            extra_planes,
+        }
+    }
+}
+
 struct Activation {
     processor: Exclusive,
     latency: usize,
-    in_place: bool,
+}
+
+struct Prepared {
+    activation: Activation,
+    layout: InputPortLayout,
+}
+
+fn classify_ports(inputs: &[PortSpec], outputs: &[PortSpec]) -> Result<InputPortLayout, ClapError> {
+    if !(1..=MAX_PORTS).contains(&inputs.len()) || outputs.len() != 1 {
+        return Err(ClapError::Layout);
+    }
+    let main_in = &inputs[0];
+    let main_out = &outputs[0];
+    if main_in.channel_count != 2 || main_out.channel_count != 2 {
+        return Err(ClapError::Layout);
+    }
+    // CLAP requires the main port at index 0.
+    if inputs[1..].iter().any(|p| p.is_main) {
+        return Err(ClapError::Layout);
+    }
+    let aux = inputs.iter().enumerate().skip(1).find_map(|(index, p)| {
+        matches!(p.channel_count, 1 | 2).then_some(AuxInput {
+            index,
+            channels: p.channel_count,
+        })
+    });
+    if inputs.len() > 1 && aux.is_none() {
+        return Err(ClapError::Layout);
+    }
+    let mut extra_channels = 0usize;
+    for (index, p) in inputs.iter().enumerate().skip(1) {
+        if aux.is_some_and(|a| a.index == index) {
+            continue;
+        }
+        extra_channels = extra_channels
+            .checked_add(p.channel_count as usize)
+            .filter(|&total| total <= MAX_EXTRA_CHANNELS)
+            .ok_or(ClapError::Layout)?;
+    }
+    let in_place =
+        main_in.in_place_pair == Some(main_out.id) && main_out.in_place_pair == Some(main_in.id);
+    Ok(InputPortLayout {
+        channel_counts: inputs.iter().map(|p| p.channel_count).collect(),
+        aux,
+        in_place,
+    })
+}
+
+fn query_layout(handle: PluginMainThreadHandle<'_>) -> Result<InputPortLayout, ClapError> {
+    let ports = handle
+        .get_extension::<PluginAudioPorts>()
+        .ok_or(ClapError::Layout)?;
+    let read = |input: bool| -> Result<Vec<PortSpec>, ClapError> {
+        let count = ports.count(&handle, input) as usize;
+        let max_count = if input { MAX_PORTS } else { 1 };
+        if !(1..=max_count).contains(&count) {
+            return Err(ClapError::Layout);
+        }
+        let mut buffer = AudioPortInfoBuffer::new();
+        let mut specs = Vec::with_capacity(count);
+        for i in 0..count {
+            let p = ports
+                .get(&handle, i as u32, input, &mut buffer)
+                .ok_or(ClapError::Layout)?;
+            specs.push(PortSpec {
+                id: p.id,
+                channel_count: p.channel_count,
+                is_main: p.flags.contains(AudioPortFlags::IS_MAIN),
+                in_place_pair: p.in_place_pair,
+            });
+        }
+        Ok(specs)
+    };
+    let inputs = read(true)?;
+    let outputs = read(false)?;
+    classify_ports(&inputs, &outputs)
+}
+
+fn constant_mask_for(channels: u32) -> u64 {
+    if channels == 0 {
+        0
+    } else if channels >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << channels) - 1
+    }
 }
 
 fn activate(
     instance: &mut PluginInstance<Host>,
     config: PluginAudioConfiguration,
-) -> Result<Activation, ClapError> {
-    let handle = instance.plugin_handle();
-    let ports = handle
-        .get_extension::<PluginAudioPorts>()
-        .ok_or(ClapError::Layout)?;
-    let port = |input| {
-        let mut buffer = AudioPortInfoBuffer::new();
-        if ports.count(&handle, input) != 1 {
-            return Err(ClapError::Layout);
-        }
-        let p = ports
-            .get(&handle, 0, input, &mut buffer)
-            .filter(|p| p.channel_count == 2)
-            .ok_or(ClapError::Layout)?;
-        Ok((p.id, p.in_place_pair))
-    };
-    let (input, output_pair) = port(true)?;
-    let (output, input_pair) = port(false)?;
-    let in_place = output_pair == Some(output) && input_pair == Some(input);
+) -> Result<Prepared, ClapError> {
+    let layout = query_layout(instance.plugin_handle())?;
     let stopped = instance
         .activate(|_, _| (), config)
         .map_err(|e| ClapError::Load(e.to_string()))?;
@@ -131,10 +308,12 @@ fn activate(
         .get_extension::<PluginLatency>()
         .map_or(0, |ext| ext.get(&handle) as usize);
     match stopped.start_processing() {
-        Ok(processor) => Ok(Activation {
-            processor: Exclusive(processor),
-            latency,
-            in_place,
+        Ok(processor) => Ok(Prepared {
+            activation: Activation {
+                processor: Exclusive(processor),
+                latency,
+            },
+            layout,
         }),
         Err(error) => {
             instance.deactivate(error.into_stopped_processor());
@@ -166,7 +345,7 @@ type ControlJob = Box<dyn FnOnce(&mut PluginInstance<Host>) + Send>;
 enum Command {
     Prepare(
         PluginAudioConfiguration,
-        Sender<Result<Activation, ClapError>>,
+        Sender<Result<Prepared, ClapError>>,
     ),
     Retire(Exclusive),
     Control(ControlJob),
@@ -219,8 +398,9 @@ pub struct ClapPlugin {
     worker: Option<JoinHandle<()>>,
     snapshot: Arc<AtomicBool>,
     active: Option<Activation>,
+    buffers: Option<Buffers>,
+    has_sidechain: bool,
     config: (u32, usize),
-    scratch: [Vec<f32>; 2],
     failed: Arc<AtomicBool>,
 }
 
@@ -242,8 +422,16 @@ impl ClapPlugin {
                 }
             };
             let snapshot = instance.access_shared_handler(|h| Arc::clone(&h.snapshot));
+            let has_sidechain = query_layout(instance.plugin_handle())
+                .ok()
+                .is_some_and(|layout| layout.aux.is_some());
             if ready
-                .send(Ok((info, parameters(instance.plugin_handle()), snapshot)))
+                .send(Ok((
+                    info,
+                    parameters(instance.plugin_handle()),
+                    snapshot,
+                    has_sidechain,
+                )))
                 .is_err()
             {
                 return;
@@ -279,7 +467,8 @@ impl ClapPlugin {
                 }
             }
         })?;
-        let (info, parameters, snapshot) = loaded.recv().map_err(|_| ClapError::Disconnected)??;
+        let (info, parameters, snapshot, has_sidechain) =
+            loaded.recv().map_err(|_| ClapError::Disconnected)??;
         Ok(Self {
             info,
             parameters,
@@ -287,8 +476,9 @@ impl ClapPlugin {
             worker: Some(worker),
             snapshot,
             active: None,
+            buffers: None,
+            has_sidechain,
             config: (0, 0),
-            scratch: [Vec::new(), Vec::new()],
             failed: Arc::default(),
         })
     }
@@ -376,11 +566,58 @@ impl ClapPlugin {
         }
     }
 
+    /// Advertised at load time, confirmed by audio-port inspection during preparation.
+    pub fn has_sidechain(&self) -> bool {
+        self.has_sidechain
+    }
+
+    /// Process the main stereo block in place. Missing or mismatched aux input is silent.
+    pub fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        let (Some(active), Some(buffers)) = (&mut self.active, &mut self.buffers) else {
+            return;
+        };
+        let n = left.len();
+        if n == 0 || n != right.len() || n > self.config.1 {
+            return;
+        }
+
+        // Acknowledge only after a whole block that began after GUI teardown.
+        let snapshot = self.snapshot.load(Ordering::Acquire);
+        let ok = build_audio_buffers(left, right, sidechain, buffers, |input, output| {
+            active
+                .processor
+                .0
+                .process(
+                    input,
+                    output,
+                    &InputEvents::empty(),
+                    &mut OutputEvents::void(),
+                    None,
+                    None,
+                )
+                .is_ok()
+        });
+        if snapshot {
+            self.snapshot.store(false, Ordering::Release);
+        }
+        if !ok {
+            // No associated data is published with this diagnostic.
+            self.failed.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn try_prepare(&mut self, rate: u32, max: usize) -> Result<(), ClapError> {
-        if self.active.is_some() && self.config == (rate, max) {
+        if self.active.is_some() && self.buffers.is_some() && self.config == (rate, max) {
             return Ok(());
         }
         self.retire();
+        self.buffers = None;
+        self.has_sidechain = false;
         self.failed.store(true, Ordering::Relaxed);
         if rate == 0 || max == 0 || max > i32::MAX as usize {
             return Err(ClapError::Config);
@@ -394,14 +631,12 @@ impl ClapPlugin {
         self.commands
             .send(Command::Prepare(config, tx))
             .map_err(|_| ClapError::Disconnected)?;
-        let active = rx.recv().map_err(|_| ClapError::Disconnected)??;
-        if !active.in_place {
-            for channel in &mut self.scratch {
-                channel.resize(max, 0.);
-            }
-        }
+        let prepared = rx.recv().map_err(|_| ClapError::Disconnected)??;
+        let buffers = Buffers::new(prepared.layout, max);
+        self.has_sidechain = buffers.aux.is_some();
+        self.buffers = Some(buffers);
         self.config = (rate, max);
-        self.active = Some(active);
+        self.active = Some(prepared.activation);
         self.failed.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -417,6 +652,14 @@ impl Drop for ClapPlugin {
 }
 
 impl AudioPlugin for ClapPlugin {
+    fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        ClapPlugin::process_with_sidechain(self, left, right, sidechain);
+    }
     fn suspend(&mut self) {
         self.retire();
     }
@@ -432,84 +675,127 @@ impl AudioPlugin for ClapPlugin {
         }
     }
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let Some(active) = &mut self.active else {
-            return;
-        };
-        let n = left.len();
-        if n == 0 || n != right.len() || n > self.config.1 {
-            return;
-        }
-
-        // Acknowledge only after a whole block that began after GUI teardown.
-        let snapshot = self.snapshot.load(Ordering::Acquire);
-        let ok = with_stereo_buffers(
-            left,
-            right,
-            active.in_place,
-            &mut self.scratch,
-            |input, output| {
-                active
-                    .processor
-                    .0
-                    .process(
-                        input,
-                        output,
-                        &InputEvents::empty(),
-                        &mut OutputEvents::void(),
-                        None,
-                        None,
-                    )
-                    .is_ok()
-            },
-        );
-        if snapshot {
-            self.snapshot.store(false, Ordering::Release);
-        }
-        if !ok {
-            // No associated data is published with this diagnostic.
-            self.failed.store(true, Ordering::Relaxed);
-        }
+        self.process_with_sidechain(left, right, None);
     }
 }
 
-fn with_stereo_buffers(
+fn build_audio_buffers(
     left: &mut [f32],
     right: &mut [f32],
-    in_place: bool,
-    scratch: &mut [Vec<f32>; 2],
+    sidechain: Option<(&[f32], &[f32])>,
+    buffers: &mut Buffers,
     render: impl FnOnce(&InputAudioBuffers<'_>, &mut OutputAudioBuffers<'_>) -> bool,
 ) -> bool {
     let n = left.len();
-    if n != right.len() {
+    let port_count = buffers.layout.channel_counts.len();
+    if n == 0 || n != right.len() || port_count == 0 || port_count > MAX_PORTS {
         return false;
     }
-    let mut inputs = [std::ptr::null_mut(); 2];
-    if !in_place {
+
+    let main_in_ptrs = if buffers.layout.in_place {
+        [left.as_mut_ptr(), right.as_mut_ptr()]
+    } else {
         // Preserve separate inputs when the plugin forbids aliasing.
-        for ((src, dst), ptr) in [&*left, &*right].into_iter().zip(scratch).zip(&mut inputs) {
+        let mut ptrs = [std::ptr::null_mut(); 2];
+        for ((src, dst), ptr) in [&*left, &*right]
+            .into_iter()
+            .zip(&mut buffers.scratch)
+            .zip(&mut ptrs)
+        {
             let Some(block) = dst.get_mut(..n) else {
                 return false;
             };
             block.copy_from_slice(src);
             *ptr = block.as_mut_ptr();
         }
+        ptrs
+    };
+
+    if let Some(aux) = &mut buffers.aux
+        && !aux.fill(n, sidechain)
+    {
+        return false;
     }
+
+    let empty = clap_audio_buffer {
+        data32: std::ptr::null_mut(),
+        data64: std::ptr::null_mut(),
+        channel_count: 0,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut input_ptrs = [std::ptr::null_mut::<f32>(); MAX_INPUT_CHANNELS];
+    let mut offsets = [0usize; MAX_PORTS];
+    let mut ins = [empty; MAX_PORTS];
+    let mut ptr_cursor = 0usize;
+    let mut extra_cursor = 0usize;
+
+    for (port_idx, &ch_count) in buffers.layout.channel_counts.iter().enumerate() {
+        let count = ch_count as usize;
+        if ptr_cursor.saturating_add(count) > MAX_INPUT_CHANNELS {
+            return false;
+        }
+        offsets[port_idx] = ptr_cursor;
+        if port_idx == 0 {
+            if count != 2 {
+                return false;
+            }
+            input_ptrs[ptr_cursor] = main_in_ptrs[0];
+            input_ptrs[ptr_cursor + 1] = main_in_ptrs[1];
+            ins[port_idx].channel_count = 2;
+        } else if let Some(aux) = &mut buffers.aux
+            && aux.bus.index == port_idx
+        {
+            if count != aux.bus.channels as usize || !matches!(count, 1 | 2) {
+                return false;
+            }
+            input_ptrs[ptr_cursor] = aux.left.as_mut_ptr();
+            if count == 2 {
+                input_ptrs[ptr_cursor + 1] = aux.right.as_mut_ptr();
+            }
+            ins[port_idx].channel_count = ch_count;
+            if aux.silent {
+                ins[port_idx].constant_mask = constant_mask_for(ch_count);
+            }
+        } else if count > 0 {
+            if extra_cursor.saturating_add(count) > buffers.extra_planes.len() {
+                return false;
+            }
+            for c in 0..count {
+                let Some(plane) = buffers.extra_planes[extra_cursor + c].get_mut(..n) else {
+                    return false;
+                };
+                // Clear every block so writes to unused inputs cannot carry stale samples.
+                plane.fill(0.);
+                input_ptrs[ptr_cursor + c] = plane.as_mut_ptr();
+            }
+            extra_cursor += count;
+            ins[port_idx].channel_count = ch_count;
+            ins[port_idx].constant_mask = constant_mask_for(ch_count);
+        }
+        ptr_cursor += count;
+    }
+
+    // Assign data32 only after all writes into input_ptrs finish so earlier port
+    // pointers remain valid under Stacked/Tree Borrows.
+    let base = input_ptrs.as_mut_ptr();
+    for (port_idx, buf) in ins[..port_count].iter_mut().enumerate() {
+        if buf.channel_count > 0 {
+            buf.data32 = unsafe { base.add(offsets[port_idx]) };
+        }
+    }
+
     let mut outputs = [left.as_mut_ptr(), right.as_mut_ptr()];
-    if in_place {
-        inputs = outputs;
-    }
-    let stereo = |data32| clap_audio_buffer {
-        data32,
+    let mut outs = [clap_audio_buffer {
+        data32: outputs.as_mut_ptr(),
         data64: std::ptr::null_mut(),
         channel_count: 2,
         latency: 0,
         constant_mask: 0,
-    };
-    let ins = [stereo(inputs.as_mut_ptr())];
-    let mut outs = [stereo(outputs.as_mut_ptr())];
-    // Both pointer tables and their n-frame channels live through this
-    // synchronous call. Only explicitly paired ports share sample memory.
-    let input = unsafe { InputAudioBuffers::from_raw_buffers(&ins, n as u32) };
+    }];
+    // All pointer tables and n-frame channels live through this synchronous
+    // call. Only explicitly paired main ports share sample memory.
+    let input = unsafe { InputAudioBuffers::from_raw_buffers(&ins[..port_count], n as u32) };
     let mut output = unsafe { OutputAudioBuffers::from_raw_buffers(&mut outs, n as u32) };
     render(&input, &mut output)
 }
@@ -518,47 +804,378 @@ fn with_stereo_buffers(
 mod tests {
     use super::*;
 
+    fn spec(id: u32, channel_count: u32, is_main: bool, in_place_pair: Option<u32>) -> PortSpec {
+        PortSpec {
+            id: ClapId::new(id),
+            channel_count,
+            is_main,
+            in_place_pair: in_place_pair.map(ClapId::new),
+        }
+    }
+
     #[test]
-    fn stereo_ports_respect_pairing_and_block_length() {
+    fn classifies_audio_ports_for_stereo_and_aux() {
+        let out = [spec(10, 2, true, Some(1))];
+        let out_unpaired = [spec(10, 2, true, None)];
+
+        // Stereo-only (with and without explicit IS_MAIN).
+        let stereo_paired = classify_ports(&[spec(1, 2, true, Some(10))], &out).unwrap();
+        assert_eq!(stereo_paired.aux, None);
+        assert!(stereo_paired.in_place);
+        let stereo_unflagged = classify_ports(&[spec(1, 2, false, None)], &out_unpaired).unwrap();
+        assert_eq!(stereo_unflagged.aux, None);
+        assert!(!stereo_unflagged.in_place);
+
+        // Main + stereo aux / mono aux.
+        let stereo_aux =
+            classify_ports(&[spec(1, 2, true, Some(10)), spec(2, 2, false, None)], &out).unwrap();
+        assert_eq!(
+            stereo_aux.aux,
+            Some(AuxInput {
+                index: 1,
+                channels: 2
+            })
+        );
+        assert!(stereo_aux.in_place);
+
+        let mono_aux = classify_ports(
+            &[spec(1, 2, true, None), spec(2, 1, false, None)],
+            &out_unpaired,
+        )
+        .unwrap();
+        assert_eq!(
+            mono_aux.aux,
+            Some(AuxInput {
+                index: 1,
+                channels: 1
+            })
+        );
+        assert!(!mono_aux.in_place);
+
+        // Skips non-aux multi-channel port and selects first 1/2-channel aux port.
+        let skipped = classify_ports(
+            &[
+                spec(1, 2, true, None),
+                spec(2, 4, false, None),
+                spec(3, 2, false, None),
+                spec(4, 1, false, None),
+            ],
+            &out_unpaired,
+        )
+        .unwrap();
+        assert_eq!(
+            skipped.aux,
+            Some(AuxInput {
+                index: 2,
+                channels: 2
+            })
+        );
+
+        // Picks first aux port when multiple are present.
+        let multi_aux = classify_ports(
+            &[
+                spec(1, 2, true, None),
+                spec(2, 1, false, None),
+                spec(3, 2, false, None),
+            ],
+            &out_unpaired,
+        )
+        .unwrap();
+        assert_eq!(
+            multi_aux.aux,
+            Some(AuxInput {
+                index: 1,
+                channels: 1
+            })
+        );
+
+        // Rejects invalid layouts.
+        assert!(matches!(classify_ports(&[], &out), Err(ClapError::Layout)));
+        assert!(matches!(
+            classify_ports(&[spec(1, 2, true, None)], &[]),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(
+                &[spec(1, 2, true, None)],
+                &[spec(10, 2, true, None), spec(11, 2, false, None)]
+            ),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(&[spec(1, 1, true, None)], &out_unpaired),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(&[spec(1, 2, true, None)], &[spec(10, 1, true, None)]),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(
+                &[spec(1, 2, false, None), spec(2, 2, true, None)],
+                &out_unpaired
+            ),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(
+                &[spec(1, 2, true, None), spec(2, 4, false, None)],
+                &out_unpaired
+            ),
+            Err(ClapError::Layout)
+        ));
+        assert!(matches!(
+            classify_ports(
+                &[
+                    spec(1, 2, true, None),
+                    spec(2, MAX_EXTRA_CHANNELS as u32 + 1, false, None),
+                    spec(3, 2, false, None),
+                ],
+                &out_unpaired
+            ),
+            Err(ClapError::Layout)
+        ));
+        let too_many: Vec<_> = (0..=MAX_PORTS)
+            .map(|i| spec(i as u32 + 1, 2, i == 0, None))
+            .collect();
+        assert!(matches!(
+            classify_ports(&too_many, &out_unpaired),
+            Err(ClapError::Layout)
+        ));
+    }
+
+    #[test]
+    fn stereo_and_aux_buffers_isolate_main_and_silence_unrouted() {
         for paired in [false, true] {
-            let mut scratch = [vec![0.; 8], vec![0.; 8]];
-            let mut left = [1., 2.];
-            let mut right = [3., 4.];
-            assert!(with_stereo_buffers(
-                &mut left,
-                &mut right,
-                paired,
-                &mut scratch,
-                |input, output| {
-                    assert_eq!(input.frames_count(), Some(2));
-                    let src = input.as_raw_buffers()[0];
-                    let dst = output.as_raw_buffers()[0];
-                    assert_eq!((src.channel_count, dst.channel_count), (2, 2));
-                    // Both ports expose two valid f32 channels for this block.
-                    unsafe {
-                        for channel in 0..2 {
-                            let x = *src.data32.add(channel);
-                            let y = *dst.data32.add(channel);
-                            assert_eq!(x == y, paired);
-                            *y.add(1) = *x * 0.5;
+            let layouts = [
+                (
+                    InputPortLayout {
+                        channel_counts: vec![2],
+                        aux: None,
+                        in_place: paired,
+                    },
+                    (2., -2.),
+                ),
+                (
+                    InputPortLayout {
+                        channel_counts: vec![2, 2],
+                        aux: Some(AuxInput {
+                            index: 1,
+                            channels: 2,
+                        }),
+                        in_place: paired,
+                    },
+                    (3., 1.),
+                ),
+                (
+                    InputPortLayout {
+                        channel_counts: vec![2, 1],
+                        aux: Some(AuxInput {
+                            index: 1,
+                            channels: 1,
+                        }),
+                        in_place: paired,
+                    },
+                    (4., 0.),
+                ),
+                (
+                    InputPortLayout {
+                        channel_counts: vec![2, 2, 2],
+                        aux: Some(AuxInput {
+                            index: 2,
+                            channels: 2,
+                        }),
+                        in_place: paired,
+                    },
+                    (3., 1.),
+                ),
+            ];
+
+            for (layout, expected) in layouts {
+                let port_count = layout.channel_counts.len();
+                let aux_bus = layout.aux;
+                let mut buffers = Buffers::new(layout, 4);
+                let mut left = [1.; 4];
+                let mut right = [-1.; 4];
+                let key_l = [1.; 4];
+                let key_r = [3.; 4];
+
+                // Block 1: routed sidechain (extra port dirtied to verify block 2 clears it).
+                assert!(build_audio_buffers(
+                    &mut left,
+                    &mut right,
+                    Some((&key_l, &key_r)),
+                    &mut buffers,
+                    |input, output| {
+                        assert_eq!(input.frames_count(), Some(4));
+                        assert_eq!(input.port_count(), port_count as u32);
+                        let main = input.as_raw_buffers()[0];
+                        let dst = output.as_raw_buffers()[0];
+                        assert_eq!((main.channel_count, dst.channel_count), (2, 2));
+                        assert_eq!(main.constant_mask, 0);
+                        unsafe {
+                            for ch in 0..2 {
+                                let m = *main.data32.add(ch);
+                                let y = *dst.data32.add(ch);
+                                assert_eq!(m == y, paired);
+                                for i in 0..4 {
+                                    let k = if let Some(aux) = aux_bus {
+                                        let a = input.as_raw_buffers()[aux.index];
+                                        assert_eq!(a.channel_count, aux.channels);
+                                        assert_eq!(a.constant_mask, 0);
+                                        let ap = *a.data32.add(ch % aux.channels as usize);
+                                        assert_ne!(ap, m);
+                                        assert_ne!(ap, y);
+                                        let val = *ap.add(i);
+                                        if aux.channels == 2 || ch == 1 {
+                                            *ap.add(i) = 99.;
+                                        }
+                                        val
+                                    } else {
+                                        0.
+                                    };
+                                    if port_count == 3 {
+                                        let extra = input.as_raw_buffers()[1];
+                                        assert_eq!(extra.channel_count, 2);
+                                        assert_eq!(extra.constant_mask, 0b11);
+                                        let ep = *extra.data32.add(ch);
+                                        assert_eq!(*ep.add(i), 0.);
+                                        *ep.add(i) = 42.;
+                                    }
+                                    *y.add(i) = *m.add(i) * 2. + k;
+                                }
+                            }
                         }
+                        true
                     }
-                    true
-                }
-            ));
-            assert_eq!(left, [1., 0.5]);
-            assert_eq!(right, [3., 1.5]);
+                ));
+                assert_eq!((left, right), ([expected.0; 4], [expected.1; 4]));
+
+                // Block 2: unrouted sidechain must receive zeros even after prior dirty writes.
+                left = [1.; 4];
+                right = [-1.; 4];
+                assert!(build_audio_buffers(
+                    &mut left,
+                    &mut right,
+                    None,
+                    &mut buffers,
+                    |input, output| {
+                        let main = input.as_raw_buffers()[0];
+                        let dst = output.as_raw_buffers()[0];
+                        unsafe {
+                            for ch in 0..2 {
+                                let m = *main.data32.add(ch);
+                                let y = *dst.data32.add(ch);
+                                for i in 0..4 {
+                                    let k = if let Some(aux) = aux_bus {
+                                        let a = input.as_raw_buffers()[aux.index];
+                                        assert_eq!(
+                                            a.constant_mask,
+                                            constant_mask_for(aux.channels)
+                                        );
+                                        let ap = *a.data32.add(ch % aux.channels as usize);
+                                        assert_eq!(*ap.add(i), 0.);
+                                        *ap.add(i)
+                                    } else {
+                                        0.
+                                    };
+                                    if port_count == 3 {
+                                        let extra = input.as_raw_buffers()[1];
+                                        assert_eq!(extra.constant_mask, 0b11);
+                                        assert_eq!(*(*extra.data32.add(ch)).add(i), 0.);
+                                    }
+                                    *y.add(i) = *m.add(i) * 2. + k;
+                                }
+                            }
+                        }
+                        true
+                    }
+                ));
+                assert_eq!((left, right), ([2.; 4], [-2.; 4]));
+
+                // Block 3: length-mismatched sidechain falls back to silence.
+                left = [1.; 4];
+                right = [-1.; 4];
+                assert!(build_audio_buffers(
+                    &mut left,
+                    &mut right,
+                    Some((&[5.; 2], &[5.; 2])),
+                    &mut buffers,
+                    |input, output| {
+                        let main = input.as_raw_buffers()[0];
+                        let dst = output.as_raw_buffers()[0];
+                        unsafe {
+                            for ch in 0..2 {
+                                let m = *main.data32.add(ch);
+                                let y = *dst.data32.add(ch);
+                                for i in 0..4 {
+                                    let k = if let Some(aux) = aux_bus {
+                                        let a = input.as_raw_buffers()[aux.index];
+                                        assert_eq!(
+                                            a.constant_mask,
+                                            constant_mask_for(aux.channels)
+                                        );
+                                        *(*a.data32.add(ch % aux.channels as usize)).add(i)
+                                    } else {
+                                        0.
+                                    };
+                                    *y.add(i) = *m.add(i) * 2. + k;
+                                }
+                            }
+                        }
+                        true
+                    }
+                ));
+                assert_eq!((left, right), ([2.; 4], [-2.; 4]));
+            }
         }
     }
 
     #[test]
     fn insufficient_scratch_skips_native_call() {
-        assert!(!with_stereo_buffers(
+        let mut stereo = Buffers {
+            layout: InputPortLayout {
+                channel_counts: vec![2],
+                aux: None,
+                in_place: false,
+            },
+            scratch: [Vec::new(), Vec::new()],
+            aux: None,
+            extra_planes: Vec::new(),
+        };
+        assert!(!build_audio_buffers(
             &mut [0.],
             &mut [0.],
-            false,
-            &mut [vec![], vec![]],
-            |_, _| true
+            None,
+            &mut stereo,
+            |_, _| panic!("must not invoke plugin")
+        ));
+
+        let mut aux_short = Buffers {
+            layout: InputPortLayout {
+                channel_counts: vec![2, 2],
+                aux: Some(AuxInput {
+                    index: 1,
+                    channels: 2,
+                }),
+                in_place: true,
+            },
+            scratch: [Vec::new(), Vec::new()],
+            aux: Some(AuxBuffers::new(
+                AuxInput {
+                    index: 1,
+                    channels: 2,
+                },
+                0,
+            )),
+            extra_planes: Vec::new(),
+        };
+        assert!(!build_audio_buffers(
+            &mut [0.],
+            &mut [0.],
+            Some((&[1.], &[1.])),
+            &mut aux_short,
+            |_, _| panic!("must not invoke plugin")
         ));
     }
 }

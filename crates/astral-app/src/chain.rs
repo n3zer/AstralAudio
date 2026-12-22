@@ -85,7 +85,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
 pub enum Editor {
     Sandbox(astral_vst_host::insert::Handle),
     Vst3(Vst3Editor, bool),
-    Clap(ClapEditor),
+    Clap(ClapEditor, bool),
 }
 impl Editor {
     pub fn run(self, slot: &mut PresetSlot, rate: u32, max: usize) -> crate::console::Result {
@@ -105,7 +105,7 @@ impl Editor {
                 slot.component_state = Some(data.component_state);
                 slot.controller_state = data.controller_state;
             }
-            Self::Clap(mut editor) => {
+            Self::Clap(mut editor, _) => {
                 editor.open_editor()?;
                 slot.state = match editor.get_state() {
                     Ok(data) => Some(data),
@@ -163,7 +163,7 @@ pub fn instantiate(
                     Err(e) => return Err(e.into()),
                 };
             }
-            let editor = Editor::Clap(p.editor());
+            let editor = Editor::Clap(p.editor(), p.has_sidechain());
             Ok((Box::new(p), editor))
         }
     }
