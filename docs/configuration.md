@@ -11,7 +11,7 @@ Base config directory (`Settings::config_dir()` in [crates/astral-plugin-host/sr
 
 | File / Directory | Purpose | Written by | Missing / corrupt fallback |
 | --- | --- | --- | --- |
-| `app_state.json` | Global runtime preferences (`sandbox_vst3`, `monitor_enabled`, `start_engine_on_launch`, `audio_backend`, `asio_device`) | `AppState::save` (atomic) | Falls back to defaults (`false`, `true`, `true`, `"wasapi"`, `null`) on missing, corrupt, or unreadable file. Missing optional fields default independently. |
+| `app_state.json` | Global runtime preferences (`sandbox_vst3`, `monitor_enabled`, `start_engine_on_launch`, `audio_backend`, `asio_device`, `cues_enabled`, `cue_volume_db`) | `AppState::save` (atomic) | Falls back to defaults (`false`, `true`, `true`, `"wasapi"`, `null`, `true`, `-18.0`) on missing, corrupt, or unreadable file. Missing optional fields default independently. |
 | `settings.json` | Plugin search paths, safety limiter, active scene, autostart mirror | `Settings::save` (atomic temp-file + `sync_all` + rename) | Missing → `Settings::default()`. Missing `plugin_search_paths` defaults to `[]`. Corrupt/invalid JSON logs a warning to `stderr` and falls back to `Settings::default()`. |
 | `last_session.json` | Auto-saved mixer session (debounced `600 ms`, flushed on exit/scene load/editor close) | `write_atomic` via `encode_session_without_auto_cables` | Missing or corrupt/invalid → falls back to `initial()` default session (`Input`, `Bus 1`, `Master`) with stderr log. |
 | `scenes/<Name>.json` | Named mixer scenes shown in the **Scenes** sidebar tab and tray menu | `scenes::save_scene` (atomic) | Invalid/corrupt scene returns an error when loaded; missing active scene clears `settings.active_scene` at startup. |
@@ -35,6 +35,8 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
 | `start_engine_on_launch` | `bool` | `true` | Automatically start the audio engine and virtual cables when `astral-app` launches (even when `monitor_enabled` is `false`). |
 | `audio_backend` | `"wasapi" \| "asio"` | `"wasapi"` | Active audio backend. Switching to `"asio"` falls back cleanly to `"wasapi"` if the build omits `--features asio` or opening the driver fails. |
 | `asio_device` | `string \| null` | `null` | Last selected ASIO driver name. Preserved when temporarily switching to `"wasapi"` so switching back to `"asio"` restores it automatically. |
+| `cues_enabled` | `bool` | `true` | Global toggle for monitor-only keybind audio cues. |
+| `cue_volume_db` | `f32` | `-18.0` | Master cue gain in dB (clamped to `-60.0..=6.0`; UI slider `-48..0 dB`). |
 
 ### Example
 
@@ -44,11 +46,13 @@ Defined in `AppState` ([crates/astral-app/src/mixer.rs](../crates/astral-app/src
   "monitor_enabled": true,
   "start_engine_on_launch": true,
   "audio_backend": "wasapi",
-  "asio_device": null
+  "asio_device": null,
+  "cues_enabled": true,
+  "cue_volume_db": -18.0
 }
 ```
 
-Fallback: missing `sandbox_vst3` defaults to `false`, missing `monitor_enabled` / `start_engine_on_launch` default to `true`, missing `audio_backend` defaults to `"wasapi"`, missing `asio_device` defaults to `null`, and corrupt JSON falls back to `AppState::default()`.
+Fallback: missing `sandbox_vst3` defaults to `false`, missing `monitor_enabled` / `start_engine_on_launch` / `cues_enabled` default to `true`, missing `audio_backend` defaults to `"wasapi"`, missing `asio_device` defaults to `null`, missing `cue_volume_db` defaults to `-18.0`, and corrupt JSON falls back to `AppState::default()`.
 
 ---
 
@@ -266,7 +270,7 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
 | --- | --- | --- | --- |
 | `schema_version` | `u32` | `2` (new/empty); `1` on deserialize if absent with non-empty `bindings` | Version `2` stores stable `ChannelPreset::id` (`u32`) values for channel-scoped targets. Legacy v1 files are upgraded automatically on load via `BindingsStore::migrate_to_channel_ids(&session.channels)` and re-saved as v2 (out-of-range legacy indices are dropped). |
 | `midi_input` | `string \| null` | `null` | `null` opens all available WinMM MIDI input devices; `""` disables MIDI input; any other string opens only the exact matching device name. |
-| `bindings` | `Binding[]` | `[]` | List of `{ target, trigger }` mappings. Only one trigger per target is kept when saved via the UI. |
+| `bindings` | `Binding[]` | `[]` | List of `{ target, trigger, cue? }` mappings. Only one trigger per target is kept when saved via the UI. |
 
 ### `target` (`BindingTarget`, externally tagged serde enum)
 
@@ -295,6 +299,13 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
   - Note On with velocity `0` is ignored as Note Off.
   - Discrete toggle targets fire on Note `value > 0` or CC `value >= 64`.
 
+### `cue` (optional `BindingCue`, omitted when `null`)
+
+- Built-in synthesized cues: `{ "BuiltIn": "mute_on" }`, `{ "BuiltIn": "mute_off" }`, `{ "BuiltIn": "toggle" }`
+- Custom `.wav` cue (max `16 MiB` / `5 s`, mono or stereo PCM or float32): `{ "Custom": "C:\\path\\to\\cue.wav" }`
+- On mute/toggle bindings, choosing `"mute_on"` automatically pairs with `"mute_off"` when unmuting or toggling off (`resolve_effective_cue`).
+- Older `bindings.json` entries without `cue` deserialize safely as `None`.
+
 ### Example
 
 ```json
@@ -310,6 +321,9 @@ Defined in `BindingsStore` ([crates/astral-app/src/bindings.rs](../crates/astral
           "vk_code": 77,
           "label": "Ctrl+Alt+M"
         }
+      },
+      "cue": {
+        "BuiltIn": "mute_on"
       }
     },
     {

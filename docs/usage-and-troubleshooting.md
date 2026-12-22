@@ -93,9 +93,15 @@ Transient per-app endpoint overrides are reset on clean exit (`Quit` in the tray
 - **When to use `ASIO`** (requires `--features astral-app/asio` build): Best for external audio interfaces where you want single-clock duplex I/O directly through the interface driver. `DefaultDeviceWatcher` auto-rebind is paused while `ASIO` is active, and non-48 kHz driver rates are resampled automatically for 48 kHz virtual cables.
 - **Controls**:
   - **Backend (`WASAPI / ASIO`)**: Disabled with a tooltip when built without ASIO support or when no ASIO drivers are installed.
-  - **ASIO driver selector & Refresh button**: Re-runs `list_asio_drivers` live without restarting `astral-app`, keeping your saved driver selected if it appears. Switching back to `WASAPI` preserves `asio_device` in `app_state.json`.
+  - **ASIO driver selector & Refresh button**: Re-runs `list_asio_drivers` (reads `HKLM\SOFTWARE\ASIO` directly without loading third-party COM DLLs or disturbing an active driver) live without restarting `astral-app`, keeping your saved driver selected if it appears. Switching back to `WASAPI` preserves `asio_device` in `app_state.json`.
   - **Get ASIO driver**: Opens `https://github.com/dechamps/FlexASIO/releases` in your default browser; owners of external audio interfaces should prefer their manufacturer's native ASIO driver.
 - **Automatic fallback**: If switching to `ASIO` (or launching with saved `ASIO`) fails because the feature is disabled, the driver is missing, or the interface is busy, `astral-app` reverts to `WASAPI`, persists `app_state.json`, and reports the error clearly in the UI.
+
+### Sound Cues & Numpad Hotkeys
+
+- **Settings → Audio**: Toggle **Sound cues** (`cues_enabled`), adjust **Cue volume** (`-48` to `0 dB`, default `-18 dB`), and click the play button to preview the built-in cue locally. Cues mix strictly after virtual-cable capture so they play in your headphones/monitors only and never leak to Discord/OBS mics.
+- **Settings → Bindings**: Each binding row has a cue selector (`No cue`, `Mute On`, `Mute Off`, `Toggle`, active custom filename, or `Custom file...` for a `.wav` up to `16 MiB` / `5 s`) plus a play/preview button. Choosing `Mute On` on mute/toggle bindings automatically plays `Mute Off` when unmuting.
+- **Numpad keys**: Keyboard numpad hotkeys (e.g., `Num0`) require **NumLock** enabled on Windows to generate their numpad virtual-key codes.
 
 ### Windows Default Device Changes Do Not Rebind (or Rebind Is Deferred)
 

@@ -85,7 +85,7 @@ cargo test --workspace
 ```
 
 Current verified suite counts (Windows 11 x64):
-- Rust workspace: **151 passed, 8 ignored** (`astral-app`: 51 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 31 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
+- Rust workspace: **157 passed, 8 ignored** (`astral-app`: 52 passed / 1 ignored; `astral-engine`: 28 passed; `astral-io`: 36 passed / 1 ignored; `astral-plugin-host`: 21 passed / 3 ignored; `astral-vst-host`: 12 lib + 1 bin + 4 `tests/audio.rs` + 3 passed / 3 ignored `tests/worker.rs`).
 - Frontend UI (`node --test`): **4 passed, 0 failed**.
 
 ### Frontend Unit Tests

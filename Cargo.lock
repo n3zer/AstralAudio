@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "astral-app"
-version = "0.3.0"
+version = "0.4.4"
 dependencies = [
  "astral-engine",
  "astral-io",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "astral-engine"
-version = "0.3.0"
+version = "0.4.4"
 dependencies = [
  "arc-swap",
  "rtrb",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "astral-io"
-version = "0.3.0"
+version = "0.4.4"
 dependencies = [
  "astral-engine",
  "cpal",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "astral-plugin-host"
-version = "0.3.0"
+version = "0.4.4"
 dependencies = [
  "astral-engine",
  "base64 0.22.1",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "astral-vst-host"
-version = "0.3.0"
+version = "0.4.4"
 dependencies = [
  "astral-engine",
  "astral-plugin-host",

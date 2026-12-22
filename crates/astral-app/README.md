@@ -110,5 +110,8 @@ Default builds use `WASAPI`. Build with `--features astral-app/asio` (after
 setting `CPAL_ASIO_DIR` to an external Steinberg ASIO SDK — see
 [docs/build-and-install.md](../../docs/build-and-install.md)) to enable the
 **Settings → Audio** `WASAPI / ASIO` toggle, driver selector, refresh button
-(`list_asio_drivers`), and external download link button
-(`open_asio_download_page`).
+(`list_asio_drivers`, reading `HKLM\SOFTWARE\ASIO` directly without loading
+COM DLLs), and external download link button (`open_asio_download_page`).
+Keybind audio cues use the `set_binding_cue` and `preview_cue` commands (built-in
+`mute_on` / `mute_off` / `toggle` or custom `.wav`, mixed only into local
+monitor outputs).
