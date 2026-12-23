@@ -31,7 +31,8 @@ impl IBStreamTrait for Stream {
         if !count.is_null() {
             unsafe { count.write(len) }
         }
-        if len == n { kResultOk } else { kResultFalse }
+        // Match Steinberg MemoryStream::read: return kResultOk on short reads/EOF and report actual count.
+        kResultOk
     }
     unsafe fn write(&self, buf: *mut c_void, n: i32, count: *mut i32) -> tresult {
         if n < 0 || (buf.is_null() && n != 0) {
@@ -92,10 +93,33 @@ pub(super) fn capture(call: impl FnOnce(*mut IBStream) -> i32) -> Result<Option<
     let mut cursor = stream.0.lock().map_err(|_| Vst3Error::Call("stream"))?;
     Ok(Some(std::mem::take(cursor.get_mut())))
 }
-pub(super) fn restore(data: &[u8], call: impl FnOnce(*mut IBStream) -> i32) -> Result<()> {
+pub(super) fn restore(
+    data: &[u8],
+    operation: &'static str,
+    call: impl FnOnce(*mut IBStream) -> i32,
+) -> Result<()> {
+    restore_inner(data, operation, false, call)
+}
+pub(super) fn restore_optional(
+    data: &[u8],
+    operation: &'static str,
+    call: impl FnOnce(*mut IBStream) -> i32,
+) -> Result<()> {
+    restore_inner(data, operation, true, call)
+}
+fn restore_inner(
+    data: &[u8],
+    operation: &'static str,
+    allow_not_implemented: bool,
+    call: impl FnOnce(*mut IBStream) -> i32,
+) -> Result<()> {
     let stream = ComWrapper::new(Stream(Mutex::new(Cursor::new(data.to_vec()))));
     let ptr = stream.as_com_ref::<IBStream>().ok_or(Vst3Error::Missing)?;
-    check(call(ptr.as_ptr()), "restore state")
+    let code = call(ptr.as_ptr());
+    if allow_not_implemented && code == kNotImplemented {
+        return Ok(());
+    }
+    check(code, operation)
 }
 
 #[cfg(test)]
@@ -124,10 +148,34 @@ mod tests {
             assert_eq!(stream.seek(0, 0, &mut pos), kResultOk);
             assert_eq!(
                 stream.read(output.as_mut_ptr().cast(), 4, &mut count),
-                kResultFalse
+                kResultOk
             );
             assert_eq!(count, 3);
             assert_eq!(output, [0, 255, 0, 0]);
+            assert_eq!(
+                stream.read(output.as_mut_ptr().cast(), 4, &mut count),
+                kResultOk
+            );
+            assert_eq!(count, 0);
         }
+    }
+    #[test]
+    fn restore_optional_allows_only_not_implemented() {
+        assert!(restore_optional(&[1, 2], "setComponentState", |_| kResultOk).is_ok());
+        assert!(restore_optional(&[1, 2], "setComponentState", |_| kNotImplemented).is_ok());
+        assert!(matches!(
+            restore_optional(&[1, 2], "setComponentState", |_| kResultFalse),
+            Err(Vst3Error::Status {
+                operation: "setComponentState",
+                code,
+            }) if code == kResultFalse
+        ));
+        assert!(matches!(
+            restore(&[1, 2], "component setState", |_| kNotImplemented),
+            Err(Vst3Error::Status {
+                operation: "component setState",
+                code,
+            }) if code == kNotImplemented
+        ));
     }
 }

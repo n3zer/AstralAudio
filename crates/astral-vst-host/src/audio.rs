@@ -43,6 +43,7 @@ impl Drop for Slot {
 }
 struct Editor {
     close: Arc<AtomicBool>,
+    window: astral_plugin_host::Vst3Editor,
     thread: std::thread::JoinHandle<Result<astral_plugin_host::Vst3State, Vst3Error>>,
 }
 pub(super) struct Audio {
@@ -122,20 +123,29 @@ impl Audio {
     pub fn control(&mut self, request: Request) -> Result<Payload, Response> {
         match request {
             Request::OpenEditor => {
-                if self.editor.is_some() {
-                    return Err(error("editor", "Editor already open"));
+                if let Some(editor) = &self.editor {
+                    if !editor.thread.is_finished() {
+                        editor.window.focus();
+                        return Ok(Payload::Editor(true));
+                    }
+                    let _ = self.close_editor()?;
                 }
                 let (view, initial) = self.exclusive(|p| (p.editor(), p.get_state().ok()));
+                let window = view.clone();
                 let close = Arc::new(AtomicBool::new(false));
                 let signal = Arc::clone(&close);
                 let (rate, max) = self.config;
-                // run_with_close creates and pumps the HWND on this process's
-                // VST3 main thread. The pipe remains available for CloseEditor.
+                // Keep the worker HWND unowned so a hung plugin cannot attach input queues
+                // to astral-app; the host grants foreground rights via AllowSetForegroundWindow.
                 let thread = std::thread::Builder::new()
                     .name("vst-editor".into())
                     .spawn(move || view.run_with_close(initial, rate, max, Some(signal)))
                     .map_err(|e| error("editor", e))?;
-                self.editor = Some(Editor { thread, close });
+                self.editor = Some(Editor {
+                    thread,
+                    window,
+                    close,
+                });
                 Ok(Payload::Editor(true))
             }
             Request::EditorStatus

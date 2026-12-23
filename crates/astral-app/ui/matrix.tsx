@@ -1,8 +1,7 @@
 import { type CSSProperties, type WheelEvent } from "react";
 import { act, adjust, setSolo, type Channel } from "./model";
 import { bindingMenuItems, openMenu } from "./menu";
-
-const gainDb = (dB: number) => 10 ** (dB / 20);
+import { FLOOR_DB, MAX_GAIN, dbToGain as gainDb } from "./fader";
 
 function shortDb(gain: number): string {
   if (gain <= 0) return "−∞";
@@ -47,10 +46,10 @@ function wouldCreateCycle(
 
 function trimGain(gain: number, deltaY: number): number {
   const stepDb = deltaY < 0 ? 0.5 : -0.5;
-  const currentDb = gain > 0 ? 20 * Math.log10(gain) : -60;
+  const currentDb = gain > 0 ? 20 * Math.log10(gain) : FLOOR_DB;
   const nextDb = currentDb + stepDb;
-  if (nextDb < -60) return 0;
-  return Math.min(2, Math.max(0, gainDb(nextDb)));
+  if (nextDb < FLOOR_DB) return 0;
+  return Math.min(MAX_GAIN, Math.max(0, gainDb(nextDb)));
 }
 
 export function RoutingMatrix({ channels }: { channels: Channel[] }) {

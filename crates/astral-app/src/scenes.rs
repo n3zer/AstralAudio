@@ -105,9 +105,99 @@ pub fn delete_scene(dir: &Path, name: &str) -> Result<String, String> {
     Ok(clean)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExplorerTarget {
+    Select(PathBuf),
+    Folder(PathBuf),
+}
+
+/// Picks `/select` for an existing active scene file, otherwise ensures `scenes_dir` exists.
+pub fn resolve_explorer_target(
+    scenes_dir: Option<&Path>,
+    active_path: Option<&Path>,
+) -> Result<ExplorerTarget, String> {
+    if let Some(path) = active_path
+        && path.is_file()
+    {
+        return Ok(ExplorerTarget::Select(path.to_owned()));
+    }
+    let dir = scenes_dir.ok_or("Scenes directory unavailable")?;
+    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    Ok(ExplorerTarget::Folder(dir.to_owned()))
+}
+
+#[cfg(windows)]
+fn format_select_arg(path: &Path) -> Result<String, String> {
+    let text = path.to_string_lossy();
+    if text.contains('"') {
+        return Err("Scene path contains an invalid quote character".into());
+    }
+    // Windows explorer.exe requires no space between `/select,` and the quoted path.
+    Ok(format!("/select,\"{text}\""))
+}
+
+pub fn open_in_explorer(target: &ExplorerTarget) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        match target {
+            ExplorerTarget::Select(path) => {
+                cmd.raw_arg(format_select_arg(path)?);
+            }
+            ExplorerTarget::Folder(dir) => {
+                cmd.arg(dir);
+            }
+        }
+        cmd.spawn().map(|_| ()).map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("Opening Explorer is only supported on Windows".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_target_prefers_existing_file_and_creates_folder_fallback() {
+        let root = std::env::temp_dir().join(format!("astral-explorer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let scenes_dir = root.join("scenes");
+        assert!(!scenes_dir.exists());
+
+        // No active file: creates the scenes directory and opens it directly.
+        assert_eq!(
+            resolve_explorer_target(Some(&scenes_dir), None).unwrap(),
+            ExplorerTarget::Folder(scenes_dir.clone())
+        );
+        assert!(scenes_dir.is_dir());
+
+        // Missing/deleted active file: falls back to the scenes directory.
+        let missing = scenes_dir.join("Deleted Scene.json");
+        assert_eq!(
+            resolve_explorer_target(Some(&scenes_dir), Some(&missing)).unwrap(),
+            ExplorerTarget::Folder(scenes_dir.clone())
+        );
+
+        // Existing active file (with spaces + Unicode): selects it directly.
+        let active = scenes_dir.join("My Mix 日本語.json");
+        fs::write(&active, b"{}").unwrap();
+        assert_eq!(
+            resolve_explorer_target(Some(&scenes_dir), Some(&active)).unwrap(),
+            ExplorerTarget::Select(active.clone())
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            format_select_arg(&active).unwrap(),
+            format!("/select,\"{}\"", active.to_string_lossy())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn sanitize_blocks_traversal_strips_invalid_and_rejects_empty() {

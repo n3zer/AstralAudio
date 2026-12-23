@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { gainToPos } from "./fader";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSyncExternalStore } from "react";
@@ -148,6 +149,7 @@ export interface Snapshot {
   start_with_windows: boolean;
   safety_limiter: boolean;
   active_scene: string | null;
+  active_scene_path: string | null;
   copied_insert: string | null;
 }
 export type Drag =
@@ -348,6 +350,28 @@ export async function loadScene(name: string) {
 export async function deleteScene(name: string) {
   await invoke("delete_scene", { name });
   await hydrate().catch(fail);
+}
+export async function saveCurrentScene(): Promise<void> {
+  // Clear prior message so consecutive saves of the same path re-trigger the toast.
+  update({ error: "", message: "" });
+  try {
+    const savedPath = await invoke<string | null>("save_current_scene");
+    if (!savedPath) {
+      await file("save");
+      return;
+    }
+    update({ error: "", message: "Saved " + savedPath });
+    await hydrate().catch(fail);
+  } catch (e) {
+    fail(e);
+  }
+}
+export async function revealScenesInExplorer(name?: string): Promise<void> {
+  try {
+    await invoke("reveal_scenes_in_explorer", { name: name ?? null });
+  } catch (e) {
+    fail(e);
+  }
 }
 export async function file(
   kind: "load" | "save" | "plugin",
@@ -636,12 +660,10 @@ export async function connect() {
     for (const [id, pair] of payload) {
       const meter = document.getElementById("meter-" + id);
       if (!meter) continue;
-      pair.forEach((v, k) =>
-        meter.style.setProperty(
-          "--p" + k,
-          String(Math.max(0, Math.min(1, 1 + Math.log10(v || 1e-6) / 3))),
-        ),
-      );
+      pair.forEach((v, k) => {
+        meter.style.setProperty("--p" + k, String(gainToPos(v) / 100));
+        meter.style.setProperty("--c" + k, v >= 1 ? "1" : "0");
+      });
     }
   });
   let hovered: Element | null = null;

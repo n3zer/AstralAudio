@@ -40,6 +40,8 @@ impl HostGuiImpl for Host {
 }
 pub(super) fn run(
     instance: &mut PluginInstance<Host>,
+    owner: Option<isize>,
+    slot: Option<&window::WindowSlot>,
     mut service: impl FnMut(&mut PluginInstance<Host>) -> bool,
 ) -> Result<(), ClapError> {
     let handle = instance.plugin_handle();
@@ -57,7 +59,7 @@ pub(super) fn run(
     let parent = if config.is_floating {
         None
     } else {
-        Some(window::Window::new()?)
+        Some(window::Window::new(owner, slot)?)
     };
     instance.access_shared_handler(|h| {
         h.gui.closed.store(0, Ordering::Release);
@@ -73,10 +75,10 @@ pub(super) fn run(
         let handle = instance.plugin_handle();
         if let Some(p) = &parent {
             let size = gui.get_size(&handle).ok_or(ClapError::Editor)?;
-            if !window::resize(p.0, size.width as i32, size.height as i32) {
+            if !window::resize(p.hwnd, size.width as i32, size.height as i32) {
                 return Err(ClapError::Editor);
             }
-            unsafe { gui.set_parent(&handle, Window::from_win32_hwnd(p.0)) }
+            unsafe { gui.set_parent(&handle, Window::from_win32_hwnd(p.hwnd)) }
                 .map_err(|_| ClapError::Editor)?;
             p.show();
         }
@@ -100,7 +102,7 @@ pub(super) fn run(
             }
             if let Some(p) = &parent
                 && size != 0
-                && !window::resize(p.0, (size >> 32) as i32, size as i32)
+                && !window::resize(p.hwnd, (size >> 32) as i32, size as i32)
             {
                 return Err(ClapError::Editor);
             }

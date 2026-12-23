@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use astral_plugin_host::{PluginFormat, Vst3Error, Vst3Plugin};
 use astral_vst_host::protocol::*;
 use base64::{Engine, engine::general_purpose::STANDARD};

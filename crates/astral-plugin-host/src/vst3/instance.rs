@@ -126,6 +126,14 @@ pub(super) struct Instance {
     pub module: Rc<Module>,
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct EditorOptions<'a> {
+    pub owner: Option<isize>,
+    pub window: Option<&'a crate::window::WindowSlot>,
+    pub close: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
 impl Instance {
     pub fn new(module: Rc<Module>, id: Option<&str>) -> Result<(Self, PluginInfo)> {
         Self::with_host(module, id, Host::default())
@@ -246,7 +254,7 @@ impl Instance {
         mut rate: u32,
         max: usize,
         mut session: Option<super::mirror::Session<'_>>,
-        close: Option<&std::sync::atomic::AtomicBool>,
+        options: EditorOptions<'_>,
         mut service: impl FnMut(),
     ) -> Result<()> {
         let shared = Arc::clone(&self.edits);
@@ -261,31 +269,37 @@ impl Instance {
         let mut buffers = super::Buffers::new(buses.0, buses.1);
         let mut left = vec![0.; max];
         let mut right = vec![0.; max];
-        super::editor::run(&controller, close, || {
-            service();
-            edits.refresh(&controller);
-            let frames = max.min((rate / 100).max(1) as usize);
-            super::mirror::pump(
-                session.as_mut(),
-                rate,
-                &mut left[..frames],
-                &mut right[..frames],
-                |source_rate, l, r| {
-                    // Monitor can start after the view opened, possibly on another device.
-                    if source_rate != rate {
-                        let (ins, outs, _) = self.prepare(source_rate, max)?;
-                        buffers = super::Buffers::new(ins, outs);
-                        rate = source_rate;
-                    }
-                    edits.render(&queues, &mut buffers, l, r, |data| unsafe {
-                        self.processor.process(data) == kResultOk
-                    })
-                },
-            )?;
-            Ok(std::time::Duration::from_secs_f64(
-                frames as f64 / f64::from(rate),
-            ))
-        })
+        super::editor::run(
+            &controller,
+            options.owner,
+            options.window,
+            options.close,
+            || {
+                service();
+                edits.refresh(&controller);
+                let frames = max.min((rate / 100).max(1) as usize);
+                super::mirror::pump(
+                    session.as_mut(),
+                    rate,
+                    &mut left[..frames],
+                    &mut right[..frames],
+                    |source_rate, l, r| {
+                        // Monitor can start after the view opened, possibly on another device.
+                        if source_rate != rate {
+                            let (ins, outs, _) = self.prepare(source_rate, max)?;
+                            buffers = super::Buffers::new(ins, outs);
+                            rate = source_rate;
+                        }
+                        edits.render(&queues, &mut buffers, l, r, |data| unsafe {
+                            self.processor.process(data) == kResultOk
+                        })
+                    },
+                )?;
+                Ok(std::time::Duration::from_secs_f64(
+                    frames as f64 / f64::from(rate),
+                ))
+            },
+        )
     }
     pub fn get_state(&self) -> Result<super::Vst3State> {
         use super::stream::capture;
@@ -306,15 +320,20 @@ impl Instance {
         }
     }
     pub fn set_state(&mut self, data: super::Vst3State) -> Result<()> {
-        use super::stream::restore;
+        use super::stream::{restore, restore_optional};
         unsafe {
-            restore(&data.component_state, |s| self.component.setState(s))?;
+            restore(&data.component_state, "component setState", |s| {
+                self.component.setState(s)
+            })?;
             if let Some(c) = self.controller.as_ref().filter(|c| c.separate) {
-                restore(&data.component_state, |s| c.edit.setComponentState(s))?;
+                // Separate controllers may return kNotImplemented when state is synced elsewhere.
+                restore_optional(&data.component_state, "setComponentState", |s| {
+                    c.edit.setComponentState(s)
+                })?;
             }
             if let Some(bytes) = data.controller_state {
                 let c = self.controller.as_ref().ok_or(Vst3Error::Missing)?;
-                restore(&bytes, |s| c.edit.setState(s))?;
+                restore(&bytes, "controller setState", |s| c.edit.setState(s))?;
             }
             Ok(())
         }

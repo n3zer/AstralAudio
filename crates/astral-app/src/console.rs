@@ -791,6 +791,9 @@ impl Audio {
         self.editing = Some((key, controls, editor.clone()));
         Ok((editor, rate, BLOCK as usize))
     }
+    pub fn editing_editor(&self) -> Option<Editor> {
+        self.editing.as_ref().map(|(_, _, editor)| editor.clone())
+    }
     pub fn end_edit(&mut self) {
         if let Some((_, controls, _)) = self.editing.take() {
             controls.set_keep_active(false);

@@ -41,6 +41,19 @@ import {
   type SignalMode,
 } from "./model";
 import { assigned, astralCable, cableSlots } from "./routing";
+import {
+  FADER_MARKS,
+  FLOOR_DB,
+  MAX_GAIN,
+  MAX_GAIN_DB,
+  dbToGain as gainDb,
+  dbToPos,
+  formatDb as db,
+  formatDbDraft,
+  gainToPos,
+  parseDbInput,
+  posToGain,
+} from "./fader";
 import { Handle, useDropSide, useTarget } from "./drag";
 import {
   bindingMenuItems,
@@ -1016,15 +1029,70 @@ function Rack({
     </>
   );
 }
-function db(gain: number) {
-  return (gain === 0 ? "−∞" : (20 * Math.log10(gain)).toFixed(1)) + " dB";
+// Keep the model in linear gain. Fader thumb, ticks, and meter bars share the
+// piecewise-linear scale in ./fader.ts so −∞..+16 dB align identically.
+const position = (dB: number) => dbToPos(dB) + "%";
+
+function DbReadout({
+  gain,
+  name,
+  onCommit,
+}: {
+  gain: number;
+  name: string;
+  onCommit: (nextGain: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const finishedRef = useRef(false);
+
+  const commit = (raw: string) => {
+    const parsed = parseDbInput(raw);
+    if (parsed !== null) {
+      onCommit(parsed);
+    }
+    setDraft(null);
+  };
+
+  return (
+    <input
+      type="text"
+      className="db-input"
+      inputMode="decimal"
+      aria-label={name + " gain in dB"}
+      title={`Click to edit gain (−∞ to +${MAX_GAIN_DB} dB). Enter to apply, Esc to cancel`}
+      value={draft ?? db(gain)}
+      onFocus={(e) => {
+        finishedRef.current = false;
+        setDraft(formatDbDraft(gain));
+        const input = e.currentTarget;
+        window.requestAnimationFrame(() => input.select());
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          finishedRef.current = true;
+          commit(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          finishedRef.current = true;
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={(e) => {
+        if (finishedRef.current) {
+          finishedRef.current = false;
+          return;
+        }
+        commit(e.currentTarget.value);
+      }}
+    />
+  );
 }
-// Keep the model in linear gain. The bottom interval gives silence its
-// own stop below the meter's -60 dB floor.
-const floor = -66;
-const ceiling = 6.02;
-const position = (dB: number) => ((dB - floor) / (ceiling - floor)) * 100 + "%";
-const marks = [ceiling, 0, -12, -24, -48, floor];
 
 const signalModes: [SignalMode, string, string][] = [
   ["Stereo", "ST", "Stereo"],
@@ -1062,8 +1130,6 @@ function panLabel(pan: number) {
   return pct + (pan < 0 ? "L" : "R");
 }
 
-const gainDb = (dB: number) => 10 ** (dB / 20);
-
 function Fader({
   level,
   channelId,
@@ -1087,10 +1153,9 @@ function Fader({
 }) {
   const { gain, mute } = level;
   const channel = j === null;
-  const value =
-    gain > 0
-      ? Math.min(ceiling, Math.max(floor + 0.01, 20 * Math.log10(gain)))
-      : floor;
+  // Drive vertical fader travel in normalized 0..100 position space so thumb
+  // dragging matches the piecewise-linear tick and meter positions exactly.
+  const pos = gainToPos(gain);
   const faderMenu = controlMenuProps(
     () => adjust(i, j, { gain: 1 }),
     (): MenuItem[] =>
@@ -1188,23 +1253,17 @@ function Fader({
   const slider = (
     <input
       type="range"
-      min={channel ? floor : 0}
-      max={channel ? ceiling : 2}
-      step={channel ? 0.01 : 0.001}
-      value={channel ? value : gain}
+      min={0}
+      max={channel ? 100 : MAX_GAIN}
+      step={channel ? 0.1 : 0.001}
+      value={channel ? pos : gain}
       aria-orientation={channel ? "vertical" : "horizontal"}
       aria-label={name + " gain"}
       aria-valuetext={db(gain)}
       title="Double-click or Alt+Left-Click to reset to 0 dB"
       onChange={(e) => {
         const n = e.target.valueAsNumber;
-        const next = !channel
-          ? n
-          : n === floor
-            ? 0
-            : n === ceiling
-              ? 2
-              : gainDb(n);
+        const next = channel ? posToGain(n) : n;
         adjust(i, j, { gain: next });
       }}
     />
@@ -1250,7 +1309,7 @@ function Fader({
     <>
       <div className="rail" {...faderMenu}>
         {slider}
-        <span className="cap" style={{ bottom: position(value) }} />
+        <span className="cap" style={{ bottom: pos + "%" }} />
       </div>
       <div className="pan-row" {...panMenu}>
         <span>L</span>
@@ -1268,7 +1327,11 @@ function Fader({
         <span>R</span>
       </div>
       <div className="readout">
-        <output {...faderMenu}>{db(gain)}</output>
+        <DbReadout
+          gain={gain}
+          name={name}
+          onCommit={(nextGain) => adjust(i, j, { gain: nextGain })}
+        />
         <div className="readout-actions">
           {toggle}
           {showSolo && (
@@ -1305,16 +1368,16 @@ function Deck({ c, i, online }: Props & { online: boolean }) {
   return (
     <div className="deck">
       <div className="scale" aria-hidden="true">
-        {marks.map((mark) => (
+        {FADER_MARKS.map((mark) => (
           <span
             key={mark}
             style={{ bottom: position(mark) }}
             data-unity={mark === 0}
           >
-            {mark === floor
+            {mark === FLOOR_DB
               ? "−∞"
-              : mark === ceiling
-                ? "+6"
+              : mark > 0
+                ? "+" + mark
                 : String(mark).replace("-", "−")}
           </span>
         ))}
@@ -1324,16 +1387,13 @@ function Deck({ c, i, online }: Props & { online: boolean }) {
         id={"meter-" + c.id}
         className="meter"
         role="img"
-        aria-label="Stereo peak, −60 to 0 dB"
+        aria-label={`Stereo peak, ${FLOOR_DB} to +${MAX_GAIN_DB} dB`}
       >
         <div className="clips">
           <i />
           <i />
         </div>
-        <div
-          className="bars"
-          style={{ bottom: position(-60), top: `calc(100% - ${position(0)})` }}
-        >
+        <div className="bars">
           <i>
             <b />
           </i>

@@ -21,6 +21,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+/// Linear gain ceiling corresponding to +16 dB (`10^(16/20)`).
+pub const MAX_GAIN: f32 = 6.309_573;
+
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 const DEFAULT_DEVICE_DEBOUNCE: Duration = Duration::from_millis(350);
 const TRAY_ID: &str = "main";
@@ -89,6 +92,7 @@ struct Console {
     editing: Option<(u32, usize)>,
     last_session_path: Option<PathBuf>,
     scenes_dir: Option<PathBuf>,
+    active_scene_path: Option<PathBuf>,
     settings_path: Option<PathBuf>,
     app_state_path: Option<PathBuf>,
     app_state: AppState,
@@ -304,9 +308,26 @@ impl Console {
             .ok_or("Scenes directory unavailable")?;
         let bytes = self.encode_session_without_auto_cables()?;
         let clean = scenes::save_scene(dir, name, &bytes)?;
+        let (_, path) = scenes::scene_path(dir, &clean)?;
         self.settings.active_scene = Some(clean.clone());
+        self.active_scene_path = Some(path);
         self.persist_settings();
         Ok(clean)
+    }
+
+    fn save_current_scene(&mut self) -> Result<Option<PathBuf>> {
+        if self.editing.is_some() {
+            return Err("Close the plugin editor to finish applying its state first".into());
+        }
+        let Some(path) = self.active_scene_path.clone() else {
+            return Ok(None);
+        };
+        if self.app_pool.is_empty() {
+            self.audio.save(&self.session, &path)?;
+        } else {
+            write_atomic(&path, &self.encode_session_without_auto_cables()?)?;
+        }
+        Ok(Some(path))
     }
 
     fn create_empty_scene(&mut self, name: &str) -> Result<String> {
@@ -339,6 +360,7 @@ impl Console {
             self.audio.refresh_offline_missing(&self.session);
         }
         self.settings.active_scene = Some(clean.clone());
+        self.active_scene_path = Some(path);
         self.persist_settings();
         self.mark_dirty();
         Ok(clean)
@@ -446,6 +468,7 @@ impl Console {
             .as_deref()
             .ok_or("Scenes directory unavailable")?;
         let clean = scenes::delete_scene(dir, name)?;
+        let deleted_path = scenes::scene_path(dir, &clean).ok().map(|(_, p)| p);
         if self
             .settings
             .active_scene
@@ -453,7 +476,10 @@ impl Console {
             .is_some_and(|active| active.eq_ignore_ascii_case(&clean))
         {
             self.settings.active_scene = None;
+            self.active_scene_path = None;
             self.persist_settings();
+        } else if deleted_path.is_some() && self.active_scene_path == deleted_path {
+            self.active_scene_path = None;
         }
         Ok(clean)
     }
@@ -555,6 +581,7 @@ impl Console {
             "start_with_windows": autostart::is_enabled(),
             "safety_limiter": self.settings.safety_limiter,
             "active_scene": self.settings.active_scene,
+            "active_scene_path": self.active_scene_path,
             "copied_insert": self.copied_insert.as_ref().map(|s| &s.name)
         })
     }
@@ -826,7 +853,11 @@ impl Console {
                 }
             }
             Action::Fader(i, j, gain, mute) => {
-                let gain = gain.clamp(0., 2.);
+                let gain = if gain.is_finite() {
+                    gain.clamp(0., MAX_GAIN)
+                } else {
+                    0.
+                };
                 let c = &mut s.channels[i];
                 if let Some(j) = j {
                     let send = &mut c.sends[j];
@@ -901,11 +932,24 @@ impl Console {
             }
             Action::Save(path, target) => {
                 if let Some(i) = target {
-                    self.audio.save_chain(&s.channels[i], &path)?
-                } else if self.app_pool.is_empty() {
-                    self.audio.save(s, &path)?
+                    self.audio.save_chain(&s.channels[i], &path)?;
                 } else {
-                    write_atomic(&path, &self.encode_session_without_auto_cables()?)?
+                    if self.app_pool.is_empty() {
+                        self.audio.save(s, &path)?;
+                    } else {
+                        write_atomic(&path, &self.encode_session_without_auto_cables()?)?;
+                    }
+                    self.active_scene_path = Some(path.clone());
+                    let matches_active = self
+                        .scenes_dir
+                        .as_deref()
+                        .zip(self.settings.active_scene.as_deref())
+                        .and_then(|(dir, name)| scenes::scene_path(dir, name).ok())
+                        .is_some_and(|(_, active_path)| active_path == path);
+                    if self.settings.active_scene.is_some() && !matches_active {
+                        self.settings.active_scene = None;
+                        self.persist_settings();
+                    }
                 }
             }
             Action::Locate(i, j, path) => {
@@ -1126,6 +1170,7 @@ impl Console {
                 if target.is_none() {
                     let _ = self.app_pool.release_all(&mut WindowsEndpointRouter);
                     self.settings.active_scene = None;
+                    self.active_scene_path = Some(path);
                     self.persist_settings();
                 }
             }
@@ -1665,6 +1710,31 @@ fn save_scene(app: AppHandle, name: String) -> Reply {
     result
 }
 #[tauri::command]
+fn save_current_scene(app: AppHandle) -> std::result::Result<Option<String>, String> {
+    locked(&app)
+        .save_current_scene()
+        .map(|p| p.map(|path| path.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn reveal_scenes_in_explorer(app: AppHandle, name: Option<String>) -> Reply {
+    let (scenes_dir, active_path) = {
+        let c = locked(&app);
+        (c.scenes_dir.clone(), c.active_scene_path.clone())
+    };
+    let target_path = match name {
+        Some(scene) => {
+            let dir = scenes_dir
+                .as_deref()
+                .ok_or("Scenes directory unavailable")?;
+            Some(scenes::scene_path(dir, &scene)?.1)
+        }
+        None => active_path,
+    };
+    let target = scenes::resolve_explorer_target(scenes_dir.as_deref(), target_path.as_deref())?;
+    scenes::open_in_explorer(&target)
+}
+#[tauri::command]
 fn create_empty_scene(app: AppHandle, name: String) -> Reply {
     let (result, wake) = {
         let mut c = locked(&app);
@@ -1910,15 +1980,39 @@ fn set_channel_mode(app: AppHandle, i: usize, mode: SignalMode) -> Reply {
     }
     result
 }
+#[cfg(windows)]
+fn mixer_hwnd(app: &AppHandle) -> Option<isize> {
+    let hwnd = app.get_webview_window("mixer")?.hwnd().ok()?;
+    let raw = hwnd.0 as isize;
+    (raw != 0).then_some(raw)
+}
+
+#[cfg(windows)]
+fn allow_foreground(pid: u32) {
+    if pid != 0 {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        }
+    }
+}
+
 #[tauri::command]
 fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
     let mut c = locked(&app);
-    if c.editing.is_some() {
-        return Err("An editor is already open".into());
-    }
     let channel = c.session.channels.get(i).ok_or("Unknown channel")?;
     let id = channel.id;
     let slot = channel.chain.slots.get(j).ok_or("Unknown slot")?;
+    if let Some(active) = c.editing {
+        if active == (id, j) {
+            let editor = c.audio.editing_editor();
+            drop(c);
+            if let Some(editor) = editor {
+                editor.focus();
+            }
+            return Ok(());
+        }
+        return Err("An editor is already open".into());
+    }
     if c.audio.missing.contains_key(&(id, j)) {
         return Err("Locate the plugin first".into());
     }
@@ -1926,6 +2020,11 @@ fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
         && let Some(handle) = c.audio.sandbox((id, j)).cloned()
     {
         drop(c);
+        #[cfg(windows)]
+        if !handle.editing() {
+            // Grant foreground activation to the worker before it spawns its unowned HWND.
+            allow_foreground(handle.pid());
+        }
         return handle.toggle_editor().map_err(|e| e.to_string());
     }
     let mut slot = slot.clone();
@@ -1935,8 +2034,14 @@ fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
         .map_err(|e| e.to_string())?;
     c.editing = Some((id, j));
     drop(c);
+    #[cfg(windows)]
+    let owner = mixer_hwnd(&app);
+    #[cfg(not(windows))]
+    let owner = None;
     std::thread::spawn(move || {
-        let result = editor.run(&mut slot, rate, max).map_err(|e| e.to_string());
+        let result = editor
+            .run(&mut slot, rate, max, owner)
+            .map_err(|e| e.to_string());
         let mut c = locked(&app);
         if c.editing == Some((id, j)) {
             c.audio.end_edit();
@@ -1953,6 +2058,9 @@ fn edit(app: AppHandle, i: usize, j: usize) -> Reply {
         }
         drop(c);
         flush_session(&app);
+        if let Err(err) = &result {
+            eprintln!("Plugin editor error: {err}");
+        }
         notify(&app, result.err());
     });
     Ok(())
@@ -1987,12 +2095,33 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(1200., 800.)
         .min_inner_size(680., 540.)
         .build()?;
-    locked(app).mixer_open = true;
+    #[cfg(windows)]
+    let owner = w.hwnd().ok().map(|h| h.0 as isize).filter(|&h| h != 0);
+    let active_editor = {
+        let mut c = locked(app);
+        c.mixer_open = true;
+        c.audio.editing_editor()
+    };
+    #[cfg(windows)]
+    if let Some(editor) = active_editor {
+        editor.set_owner(owner);
+    }
+    #[cfg(not(windows))]
+    let _ = active_editor;
     wake_service(app);
     let handle = app.clone();
     w.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
+            // Detach in-process editor ownership before destroying the mixer window
+            // so Windows does not destroy the plugin view behind its control thread.
+            #[cfg(windows)]
+            {
+                let editor = locked(&handle).audio.editing_editor();
+                if let Some(editor) = editor {
+                    editor.set_owner(None);
+                }
+            }
             if let Some(w) = handle.get_webview_window("mixer") {
                 let _ = w.destroy();
             }
@@ -2037,8 +2166,14 @@ fn service(app: AppHandle) {
         if dirty {
             console.mark_dirty();
         }
-        if changed && let Some(w) = app.get_webview_window("mixer") {
-            let _ = w.emit("changed", console.audio.take_editor_error());
+        if changed {
+            let err = console.audio.take_editor_error();
+            if let Some(msg) = &err {
+                eprintln!("Plugin editor error: {msg}");
+            }
+            if let Some(w) = app.get_webview_window("mixer") {
+                let _ = w.emit("changed", err);
+            }
         }
         if console.audio.live.is_none()
             || !astral_io::should_rebind_on_default_change(console.audio.audio_backend)
@@ -2218,11 +2353,16 @@ pub fn run(start_minimized: bool) -> Result {
         .map(BindingsStore::load)
         .unwrap_or_default();
     let initial_midi = bindings.midi_input.clone();
-    if let (Some(dir), Some(active)) = (scenes_dir.as_deref(), settings.active_scene.as_deref())
-        && scenes::existing_scene_path(dir, active).is_err()
-    {
-        settings.active_scene = None;
-    }
+    let active_scene_path = match (scenes_dir.as_deref(), settings.active_scene.as_deref()) {
+        (Some(dir), Some(active)) => match scenes::existing_scene_path(dir, active) {
+            Ok((_, path)) => Some(path),
+            Err(_) => {
+                settings.active_scene = None;
+                None
+            }
+        },
+        _ => None,
+    };
     let (mut session, mut audio) = last_session_path.as_deref().map_or_else(
         || (initial(), Audio::default()),
         |p| restore_session(p, &index),
@@ -2284,6 +2424,7 @@ pub fn run(start_minimized: bool) -> Result {
         mixer_open: false,
         last_session_path,
         scenes_dir,
+        active_scene_path,
         settings_path,
         app_state_path,
         app_state,
@@ -2318,6 +2459,8 @@ pub fn run(start_minimized: bool) -> Result {
             set_channel_fx_bypass,
             list_scenes,
             save_scene,
+            save_current_scene,
+            reveal_scenes_in_explorer,
             create_empty_scene,
             load_scene,
             delete_scene,
@@ -2503,6 +2646,7 @@ mod tests {
             mixer_open: false,
             last_session_path: None,
             scenes_dir: None,
+            active_scene_path: None,
             settings_path: None,
             app_state_path: None,
             app_state: AppState::default(),
@@ -3201,6 +3345,17 @@ mod tests {
             .ok_or("missing pan")?;
         assert!((pan + 0.4).abs() < 1e-6);
         assert_eq!(c.snapshot()["channels"][3]["signal_mode"], "Right");
+        c.apply(Action::Fader(0, None, MAX_GAIN, false))?;
+        assert!((c.session.channels[0].gain - MAX_GAIN).abs() < 1e-6);
+        assert!((20.0 * MAX_GAIN.log10() - 16.0).abs() < 1e-4);
+        c.apply(Action::Fader(0, None, 99.0, false))?;
+        assert_eq!(c.session.channels[0].gain, MAX_GAIN);
+        c.apply(Action::Fader(0, None, f32::NAN, false))?;
+        assert_eq!(c.session.channels[0].gain, 0.0);
+        c.apply(Action::Fader(0, None, 2.0, false))?;
+        assert_eq!(c.session.channels[0].gain, 2.0);
+        c.apply(Action::Fader(0, None, 1.0, false))?;
+        assert_eq!(c.session.channels[0].gain, 1.0);
 
         // Deleting the active scene removes the file and clears active_scene.
         c.delete_scene("Streaming")?;
@@ -3215,6 +3370,56 @@ mod tests {
         c.delete_scene("Gaming")?;
         assert!(c.list_scenes()?.is_empty());
         assert_eq!(c.settings.active_scene, None);
+        assert_eq!(c.active_scene_path, None);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn save_current_scene_tracks_named_and_file_paths() -> Result {
+        let dir = std::env::temp_dir().join(format!("astral-save-current-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenes_dir = dir.join("scenes");
+        let settings_path = dir.join("settings.json");
+        let mut c = offline();
+        c.scenes_dir = Some(scenes_dir.clone());
+        c.settings_path = Some(settings_path);
+
+        // Fresh/unsaved session prompts Save-As (Ok(None)).
+        assert_eq!(c.save_current_scene()?, None);
+        assert_eq!(c.snapshot()["active_scene_path"], serde_json::Value::Null);
+
+        // Saving a named scene sets active_scene_path and lets save_current_scene overwrite it.
+        c.save_scene("Live")?;
+        let live_path = scenes_dir.join("Live.json");
+        assert_eq!(c.active_scene_path.as_deref(), Some(live_path.as_path()));
+        assert_eq!(
+            c.snapshot()["active_scene_path"],
+            serde_json::json!(live_path)
+        );
+        c.apply(Action::Rename(0, "Host Mic".into()))?;
+        assert_eq!(c.save_current_scene()?, Some(live_path.clone()));
+        assert!(std::fs::read_to_string(&live_path)?.contains("Host Mic"));
+
+        // Save-As to a standalone file updates active_scene_path and clears active_scene.
+        let standalone = dir.join("Custom Mix.astral");
+        c.apply(Action::Save(standalone.clone(), None))?;
+        assert_eq!(c.active_scene_path.as_deref(), Some(standalone.as_path()));
+        assert_eq!(c.settings.active_scene, None);
+        c.apply(Action::Rename(0, "Updated Mic".into()))?;
+        assert_eq!(c.save_current_scene()?, Some(standalone.clone()));
+        assert!(std::fs::read_to_string(&standalone)?.contains("Updated Mic"));
+
+        // Loading a standalone file tracks that path for subsequent saves.
+        c.active_scene_path = None;
+        c.apply(Action::File(standalone.clone(), None))?;
+        assert_eq!(c.active_scene_path.as_deref(), Some(standalone.as_path()));
+        assert_eq!(c.settings.active_scene, None);
+
+        // Open in-process plugin editor still guards against saving stale plugin state.
+        c.editing = Some((c.session.channels[0].id, 0));
+        assert!(c.save_current_scene().is_err());
 
         std::fs::remove_dir_all(&dir)?;
         Ok(())

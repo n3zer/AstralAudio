@@ -277,10 +277,10 @@ pub fn midi_cc_to_wet(value: u8) -> f32 {
     midi_cc_to_unit(value)
 }
 
-/// Map a MIDI CC value (`0..=127`) to linear fader gain (`0.0..=2.0`, quadratic taper).
+/// Map a MIDI CC value (`0..=127`) to linear fader gain (`0.0..=MAX_GAIN`, +16 dB quadratic taper).
 pub fn midi_cc_to_fader(value: u8) -> f32 {
     let u = midi_cc_to_unit(value);
-    (u * u * 2.0).clamp(0.0, 2.0)
+    (u * u * crate::mixer::MAX_GAIN).clamp(0.0, crate::mixer::MAX_GAIN)
 }
 
 /// True when a MIDI Note/CC event should trigger a discrete toggle action.
@@ -923,7 +923,7 @@ mod tests {
         assert_eq!(midi_cc_to_pan(127), 1.0);
 
         assert_eq!(midi_cc_to_fader(0), 0.0);
-        assert_eq!(midi_cc_to_fader(127), 2.0);
+        assert_eq!(midi_cc_to_fader(127), crate::mixer::MAX_GAIN);
         assert!(midi_cc_to_fader(64) > 0.0 && midi_cc_to_fader(64) < midi_cc_to_fader(100));
 
         assert!(!midi_is_toggle_on(MidiKind::Note, 0));

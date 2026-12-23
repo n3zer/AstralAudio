@@ -43,6 +43,8 @@ import {
   listMidiInputs,
   listScenes,
   loadScene,
+  revealScenesInExplorer,
+  saveCurrentScene,
   openAsioDownloadPage,
   previewCue,
   removeBinding,
@@ -218,6 +220,11 @@ function ScenesPanel({
                         kind: "item",
                         label: "Overwrite with Current",
                         action: () => void run(() => saveScene(scene)),
+                      },
+                      {
+                        kind: "item",
+                        label: "Show in Explorer",
+                        action: () => void revealScenesInExplorer(scene),
                       },
                       ...bindingMenuItems({ LoadScene: scene }),
                       { kind: "divider" },
@@ -455,6 +462,8 @@ function BindingsSection() {
 function useCableMonitor(enabled: boolean) {
   const [summary, setSummary] = useState<ReturnType<typeof xrunSummary>>();
   const [error, setError] = useState("");
+  const epochRef = useRef(0);
+  const seqRef = useRef(0);
   useEffect(() => {
     if (!enabled) {
       setSummary(undefined);
@@ -464,14 +473,18 @@ function useCableMonitor(enabled: boolean) {
     let closed = false;
     let timer: number;
     async function poll() {
+      const epoch = epochRef.current;
+      const seq = ++seqRef.current;
       try {
         const next = await cableStatus();
-        if (!closed) {
+        if (!closed && epoch === epochRef.current && seq === seqRef.current) {
           setSummary((previous) => xrunSummary(next, previous));
           setError("");
         }
       } catch (err) {
-        if (!closed) setError(String(err));
+        if (!closed && epoch === epochRef.current && seq === seqRef.current) {
+          setError(String(err));
+        }
       } finally {
         if (!closed) timer = window.setTimeout(poll, 1000);
       }
@@ -479,10 +492,24 @@ function useCableMonitor(enabled: boolean) {
     void poll();
     return () => {
       closed = true;
+      epochRef.current += 1;
       clearTimeout(timer);
     };
   }, [enabled]);
-  const reset = () => setSummary((s) => s && xrunSummary(s.slots));
+  const reset = useCallback(() => {
+    // Discard in-flight pre-reset polls, zero immediately, then re-baseline against live SHM.
+    const epoch = ++epochRef.current;
+    const seq = ++seqRef.current;
+    setSummary((s) => s && xrunSummary(s.slots));
+    void cableStatus()
+      .then((fresh) => {
+        if (epoch === epochRef.current && seq === seqRef.current) {
+          setSummary(xrunSummary(fresh));
+          setError("");
+        }
+      })
+      .catch(() => {});
+  }, []);
   return { summary, error, reset };
 }
 
@@ -491,7 +518,7 @@ type CableMonitorState = ReturnType<typeof useCableMonitor>;
 function XrunIndicator({ summary, error, reset }: CableMonitorState) {
   if (error) return <span title={error}>XRuns unavailable</span>;
   if (!summary) return null;
-  const { delta, cables } = summary;
+  const { delta, cables, rawCables } = summary;
   return (
     <div className="row min-w-0 text-[var(--label)]">
       <strong
@@ -501,14 +528,18 @@ function XrunIndicator({ summary, error, reset }: CableMonitorState) {
         XRuns +{delta}
       </strong>
       {cables && (
-        <span className="truncate" title={`Active cable totals · ${cables}`}>
+        <span
+          className="truncate"
+          title={`Since first sample or reset · Raw totals: ${rawCables}`}
+        >
           {cables}
         </span>
       )}
       <button
+        type="button"
         className="h-5 shrink-0"
         onClick={reset}
-        title="Reset xrun baseline"
+        title="Reset xrun and cable counters"
       >
         Reset
       </button>
@@ -1033,6 +1064,30 @@ function App() {
   const [focusSaveNonce, setFocusSaveNonce] = useState(0);
   const [notice, showNotice] = useState("");
   const activeScene = data?.active_scene ?? null;
+  const hasData = Boolean(data);
+  useEffect(() => {
+    if (!hasData) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        !e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.metaKey ||
+        e.code !== "KeyS" ||
+        e.repeat ||
+        e.defaultPrevented
+      ) {
+        return;
+      }
+      if (learning) return;
+      // Always block WebView2's built-in Save Page dialog on Ctrl+S.
+      e.preventDefault();
+      if (isEditableTarget(e.target)) return;
+      void saveCurrentScene();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasData, learning]);
   const refreshScenes = useCallback(() => {
     void listScenes()
       .then(setScenes)
@@ -1104,9 +1159,14 @@ function App() {
         </button>
         <button
           className="ml-auto"
-          title="Save session"
-          aria-label="Save session"
-          onClick={() => file("save")}
+          title="Save scene (Ctrl+S). Right-click to show in Explorer"
+          aria-label="Save scene"
+          onClick={() => void saveCurrentScene()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void revealScenesInExplorer();
+          }}
         >
           <Save />
           <span>Save</span>

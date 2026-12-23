@@ -1,5 +1,5 @@
 use super::{Result, Vst3Error, check};
-use crate::window::{self, Window};
+use crate::window::{self, Window, WindowSlot};
 use ::vst3::{
     Class, ComPtr, ComWrapper,
     Steinberg::{Vst::*, *},
@@ -61,17 +61,19 @@ fn resize(hwnd: *mut c_void, r: &ViewRect) -> bool {
 
 pub(super) fn run(
     edit: &ComPtr<IEditController>,
+    owner: Option<isize>,
+    slot: Option<&WindowSlot>,
     close: Option<&AtomicBool>,
     mut tick: impl FnMut() -> Result<std::time::Duration>,
 ) -> Result<()> {
-    let parent = Window::new()?;
+    let parent = Window::new(owner, slot)?;
     unsafe {
         let view = ComPtr::from_raw(edit.createView(c"editor".as_ptr()))
             .ok_or(Vst3Error::Call("createView"))?;
         let platform = c"HWND".as_ptr();
         check(view.isPlatformTypeSupported(platform), "HWND")?;
         let frame = ComWrapper::new(Frame {
-            hwnd: AtomicPtr::new(parent.0),
+            hwnd: AtomicPtr::new(parent.hwnd),
             thread: std::thread::current().id(),
             view: view.as_ptr(),
             resizing: AtomicBool::new(false),
@@ -87,7 +89,7 @@ pub(super) fn run(
             }
         };
         let result = (|| {
-            let mut dpi = GetDpiForWindow(parent.0);
+            let mut dpi = GetDpiForWindow(parent.hwnd);
             update_scale(dpi);
             let mut rect = ViewRect {
                 left: 0,
@@ -96,9 +98,9 @@ pub(super) fn run(
                 bottom: 0,
             };
             if view.getSize(&mut rect) == kResultOk {
-                resize(parent.0, &rect);
+                resize(parent.hwnd, &rect);
             }
-            check(view.attached(parent.0, platform), "attached")?;
+            check(view.attached(parent.hwnd, platform), "attached")?;
             let result = (|| {
                 let mut sync_size = || -> Result<()> {
                     check(view.getSize(&mut rect), "getSize")?;
@@ -112,7 +114,7 @@ pub(super) fn run(
                 sync_size()?;
                 let mut next = std::time::Instant::now();
                 while parent.open() && !close.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                    let current = GetDpiForWindow(parent.0);
+                    let current = GetDpiForWindow(parent.hwnd);
                     if current != dpi {
                         dpi = current;
                         update_scale(dpi);
@@ -137,6 +139,8 @@ pub(super) fn run(
         })();
         frame.hwnd.store(ptr::null_mut(), Ordering::Release);
         view.setFrame(ptr::null_mut());
+        // Release the view before `frame` and before `parent` destroys the host HWND.
+        drop(view);
         result
     }
 }

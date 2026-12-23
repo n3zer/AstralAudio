@@ -926,11 +926,11 @@ section input[type="range"]:hover::-webkit-slider-thumb {
    the same distance as the tick labels. */
 .deck {
   display: grid;
-  grid-template-columns: 52px 58px 24px;
-  grid-template-rows: 144px 20px 28px;
+  grid-template-columns: 48px 58px 26px;
+  grid-template-rows: 152px 20px 28px;
   justify-content: center;
   gap: 10px 10px;
-  padding: 12px 0 9px;
+  padding: 18px 0 9px;
   border-top: 1px solid var(--line);
   background: var(--zone);
   border-radius: 0 0 3px 3px;
@@ -1003,7 +1003,7 @@ section input[type="range"]:hover::-webkit-slider-thumb {
   right: 0;
   transform: translateY(50%);
   display: grid;
-  grid-template-columns: 14px 1fr 8px;
+  grid-template-columns: 10px 1fr 10px;
   gap: 4px;
   align-items: center;
   text-align: center;
@@ -1033,8 +1033,12 @@ section input[type="range"]:hover::-webkit-slider-thumb {
   grid-template-columns: 1fr 1fr;
   gap: 3px;
 }
-.clips {
+.bars {
   top: 0;
+  bottom: 0;
+}
+.clips {
+  top: -11px;
   justify-items: center;
 }
 .clips i {
@@ -1046,17 +1050,18 @@ section input[type="range"]:hover::-webkit-slider-thumb {
 }
 .meter i:first-child {
   --peak: var(--p0, 0);
+  --clip: var(--c0, 0);
 }
 .meter i:last-child {
   --peak: var(--p1, 0);
+  --clip: var(--c1, 0);
 }
 .clips i::before {
   content: "";
   display: block;
   height: 100%;
   background: #e47a74;
-  opacity: 0;
-  opacity: round(down, var(--peak), 1);
+  opacity: var(--clip, 0);
 }
 .bars i {
   background: #101010;
@@ -1073,13 +1078,17 @@ section input[type="range"]:hover::-webkit-slider-thumb {
 .bars b::after {
   content: "";
   position: absolute;
-  top: 0;
   inset-inline: 0;
-  height: 10%;
+}
+/* Color bands match FADER_STOPS in fader.ts: 0 dB at 74% (top 26%), -6 dB at 65% (top 35%). */
+.bars b::before {
+  top: 26%;
+  height: 9%;
   background: #d2a65f;
 }
 .bars b::after {
-  height: 1.667%;
+  top: 0;
+  height: 26%;
   background: #d57069;
 }
 .pan-row {
@@ -1140,6 +1149,7 @@ section input[type="range"]:hover::-webkit-slider-thumb {
   color: #111;
 }
 .readout output,
+.readout input.db-input:not([type="range"]),
 .readout button {
   height: 27px;
   border-radius: 3px;
@@ -1154,8 +1164,23 @@ section input[type="range"]:hover::-webkit-slider-thumb {
 .readout button:hover {
   border-color: #888;
 }
-.readout output {
-  font-size: 12px;
+.readout output,
+.readout input.db-input:not([type="range"]) {
+  font:
+    12px/25px Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  min-width: 0;
+  padding: 0 4px;
+}
+.readout input.db-input:not([type="range"]):hover {
+  border-color: #666;
+}
+.readout input.db-input:not([type="range"]):focus {
+  border-color: #aaa;
+  outline: 1px solid #aaa;
+  outline-offset: -1px;
 }
 footer {
   height: 25px;

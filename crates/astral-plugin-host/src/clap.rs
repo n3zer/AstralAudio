@@ -350,7 +350,7 @@ enum Command {
     Retire(Exclusive),
     Control(ControlJob),
     #[cfg(windows)]
-    Editor(Sender<Result<(), ClapError>>),
+    Editor(Option<isize>, Sender<Result<(), ClapError>>),
     Close,
 }
 
@@ -364,7 +364,7 @@ impl Command {
             Self::Retire(processor) => instance.deactivate(processor.0.stop_processing()),
             Self::Control(job) => job(instance),
             #[cfg(windows)]
-            Self::Editor(reply) => {
+            Self::Editor(_, reply) => {
                 let _ = reply.send(Err(ClapError::Editor));
             }
             Self::Close => return false,
@@ -402,6 +402,8 @@ pub struct ClapPlugin {
     has_sidechain: bool,
     config: (u32, usize),
     failed: Arc<AtomicBool>,
+    #[cfg(windows)]
+    window: crate::window::WindowSlot,
 }
 
 impl ClapPlugin {
@@ -411,6 +413,10 @@ impl ClapPlugin {
         let id = id.map(str::to_owned);
         let (commands, rx) = mpsc::channel();
         let (ready, loaded) = mpsc::channel();
+        #[cfg(windows)]
+        let window = crate::window::WindowSlot::default();
+        #[cfg(windows)]
+        let thread_window = window.clone();
         // PluginInstance is thread-affine. Keep it here even when the engine
         // transfers the prepared chain to another thread and back.
         let worker = thread::Builder::new().spawn(move || {
@@ -448,14 +454,15 @@ impl ClapPlugin {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 #[cfg(windows)]
-                if let Command::Editor(reply) = command {
+                if let Command::Editor(owner, reply) = command {
                     let mut running = true;
-                    let result = editor::run(&mut instance, |instance| {
-                        if let Ok(cmd) = rx.try_recv() {
-                            running = cmd.run(instance);
-                        }
-                        running
-                    });
+                    let result =
+                        editor::run(&mut instance, owner, Some(&thread_window), |instance| {
+                            if let Ok(cmd) = rx.try_recv() {
+                                running = cmd.run(instance);
+                            }
+                            running
+                        });
                     let _ = reply.send(result);
                     if !running {
                         break;
@@ -480,11 +487,15 @@ impl ClapPlugin {
             has_sidechain,
             config: (0, 0),
             failed: Arc::default(),
+            #[cfg(windows)]
+            window,
         })
     }
     pub fn editor(&self) -> ClapEditor {
         ClapEditor {
             commands: self.commands.clone(),
+            #[cfg(windows)]
+            window: self.window.clone(),
         }
     }
     pub fn open_editor(&mut self) -> Result<(), ClapError> {
@@ -497,8 +508,26 @@ impl ClapPlugin {
 #[derive(Clone)]
 pub struct ClapEditor {
     commands: Sender<Command>,
+    #[cfg(windows)]
+    window: crate::window::WindowSlot,
 }
 impl ClapEditor {
+    pub fn focus(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.window.focus()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub fn set_owner(&self, owner: Option<isize>) {
+        #[cfg(windows)]
+        self.window.set_owner(owner);
+        #[cfg(not(windows))]
+        let _ = owner;
+    }
+
     fn control<T: Send + 'static>(
         &mut self,
         job: impl FnOnce(&mut PluginInstance<Host>) -> Result<T, ClapError> + Send + 'static,
@@ -513,16 +542,23 @@ impl ClapEditor {
     }
     /// Runs on the instance main thread until the editor closes.
     pub fn open_editor(&mut self) -> Result<(), ClapError> {
+        self.open_editor_with_owner(None)
+    }
+    /// Runs on the instance main thread with an optional in-process owner HWND.
+    pub fn open_editor_with_owner(&mut self, owner: Option<isize>) -> Result<(), ClapError> {
         #[cfg(windows)]
         {
             let (tx, rx) = mpsc::channel();
             self.commands
-                .send(Command::Editor(tx))
+                .send(Command::Editor(owner, tx))
                 .map_err(|_| ClapError::Disconnected)?;
             rx.recv().map_err(|_| ClapError::Disconnected)?
         }
         #[cfg(not(windows))]
-        Err(ClapError::Editor)
+        {
+            let _ = owner;
+            Err(ClapError::Editor)
+        }
     }
     pub fn get_state(&mut self) -> Result<Vec<u8>, ClapError> {
         self.control(|i| {

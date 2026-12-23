@@ -1,4 +1,10 @@
-use std::{io, ptr, sync::OnceLock};
+use std::{
+    io, ptr,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicIsize, Ordering},
+    },
+};
 use windows_sys::Win32::{
     Foundation::*,
     System::LibraryLoader::GetModuleHandleW,
@@ -36,9 +42,89 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-pub struct Window(pub HWND);
+fn owner_ex_style(topmost: bool) -> u32 {
+    if topmost { WS_EX_TOPMOST } else { 0 }
+}
+
+unsafe fn is_topmost(hwnd: HWND) -> bool {
+    unsafe { (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) != 0 }
+}
+
+unsafe fn valid_owner(owner: Option<isize>) -> HWND {
+    match owner {
+        Some(raw) if raw != 0 && unsafe { IsWindow(raw as HWND) } != 0 => raw as HWND,
+        _ => ptr::null_mut(),
+    }
+}
+
+/// Restores a minimized window and raises it to the top of its Z-order band without forcing topmost.
+pub(crate) fn bring_to_front(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsWindow(hwnd) == 0 || GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct WindowSlot(Arc<AtomicIsize>);
+
+impl WindowSlot {
+    pub(crate) fn focus(&self) -> bool {
+        let raw = self.0.load(Ordering::Acquire);
+        raw != 0 && bring_to_front(raw as HWND)
+    }
+
+    pub(crate) fn set_owner(&self, owner: Option<isize>) {
+        let raw = self.0.load(Ordering::Acquire);
+        if raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = raw as HWND;
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            let owner_hwnd = valid_owner(owner);
+            let topmost = !owner_hwnd.is_null() && is_topmost(owner_hwnd);
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner_hwnd as isize);
+            // Match the owner's Z-order band so an owned window is never trapped behind a topmost owner.
+            if topmost != is_topmost(hwnd) {
+                SetWindowPos(
+                    hwnd,
+                    if topmost {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+pub struct Window {
+    pub hwnd: HWND,
+    slot: Option<WindowSlot>,
+}
 impl Window {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(owner: Option<isize>, slot: Option<&WindowSlot>) -> io::Result<Self> {
         static CLASS: OnceLock<u16> = OnceLock::new();
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -55,8 +141,10 @@ impl Window {
             {
                 return Err(io::Error::last_os_error());
             }
+            let owner_hwnd = valid_owner(owner);
+            let ex_style = owner_ex_style(!owner_hwnd.is_null() && is_topmost(owner_hwnd));
             let hwnd = CreateWindowExW(
-                0,
+                ex_style,
                 name,
                 name,
                 STYLE,
@@ -64,7 +152,7 @@ impl Window {
                 CW_USEDEFAULT,
                 640,
                 480,
-                ptr::null_mut(),
+                owner_hwnd,
                 ptr::null_mut(),
                 instance,
                 ptr::null(),
@@ -72,22 +160,27 @@ impl Window {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self(hwnd))
+            let slot = slot.cloned();
+            if let Some(s) = &slot {
+                s.0.store(hwnd as isize, Ordering::Release);
+            }
+            Ok(Self { hwnd, slot })
         }
     }
     pub fn show(&self) {
-        unsafe {
-            ShowWindow(self.0, SW_SHOW);
-        }
+        bring_to_front(self.hwnd);
     }
     pub fn open(&self) -> bool {
-        unsafe { IsWindow(self.0) != 0 && GetWindowLongPtrW(self.0, GWLP_USERDATA) == 0 }
+        unsafe { IsWindow(self.hwnd) != 0 && GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) == 0 }
     }
 }
 impl Drop for Window {
     fn drop(&mut self) {
+        if let Some(slot) = &self.slot {
+            slot.0.store(0, Ordering::Release);
+        }
         unsafe {
-            DestroyWindow(self.0);
+            DestroyWindow(self.hwnd);
         }
     }
 }
@@ -174,7 +267,7 @@ pub fn pump(timeout_ms: u32) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::corrected_outer;
+    use super::{WS_EX_TOPMOST, WindowSlot, corrected_outer, owner_ex_style};
     #[test]
     fn client_correction_preserves_measured_chrome() {
         assert_eq!(
@@ -185,5 +278,17 @@ mod tests {
             corrected_outer((1016, 639), (1000, 600), (1000, 600)),
             (1016, 639)
         );
+    }
+    #[test]
+    fn owner_style_only_matches_topmost_owner() {
+        assert_eq!(owner_ex_style(false), 0);
+        assert_eq!(owner_ex_style(true), WS_EX_TOPMOST);
+    }
+    #[test]
+    fn empty_window_slot_is_safe_noop() {
+        let slot = WindowSlot::default();
+        assert!(!slot.focus());
+        slot.set_owner(None);
+        slot.set_owner(Some(0));
     }
 }

@@ -88,7 +88,27 @@ pub enum Editor {
     Clap(ClapEditor, bool),
 }
 impl Editor {
-    pub fn run(self, slot: &mut PresetSlot, rate: u32, max: usize) -> crate::console::Result {
+    pub fn focus(&self) -> bool {
+        match self {
+            Self::Sandbox(_) => false,
+            Self::Vst3(editor, _) => editor.focus(),
+            Self::Clap(editor, _) => editor.focus(),
+        }
+    }
+    pub fn set_owner(&self, owner: Option<isize>) {
+        match self {
+            Self::Sandbox(_) => {}
+            Self::Vst3(editor, _) => editor.set_owner(owner),
+            Self::Clap(editor, _) => editor.set_owner(owner),
+        }
+    }
+    pub fn run(
+        self,
+        slot: &mut PresetSlot,
+        rate: u32,
+        max: usize,
+        owner: Option<isize>,
+    ) -> crate::console::Result {
         match self {
             Self::Sandbox(_) => {
                 return Err("Use the running worker to open a sandbox editor".into());
@@ -101,12 +121,18 @@ impl Editor {
                         component_state,
                         controller_state: slot.controller_state.take(),
                     });
-                let data = editor.run(initial, rate, max)?;
+                #[cfg(windows)]
+                let data = editor.run_with_owner(initial, rate, max, owner, None)?;
+                #[cfg(not(windows))]
+                let data = {
+                    let _ = owner;
+                    editor.run(initial, rate, max)?
+                };
                 slot.component_state = Some(data.component_state);
                 slot.controller_state = data.controller_state;
             }
             Self::Clap(mut editor, _) => {
-                editor.open_editor()?;
+                editor.open_editor_with_owner(owner)?;
                 slot.state = match editor.get_state() {
                     Ok(data) => Some(data),
                     Err(ClapError::NoState) => None,

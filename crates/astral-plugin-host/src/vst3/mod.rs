@@ -19,6 +19,8 @@ use ::vst3::{
     Steinberg::{Vst::*, kResultOk},
 };
 use astral_engine::AudioPlugin;
+#[cfg(windows)]
+use instance::EditorOptions;
 use instance::{Instance, MODE, SAMPLE};
 use module::Module;
 use std::{
@@ -43,6 +45,8 @@ pub enum Vst3Error {
     Missing,
     #[error("VST3 call failed: {0}")]
     Call(&'static str),
+    #[error("VST3 call failed: {operation} (0x{code:08X})")]
+    Status { operation: &'static str, code: i32 },
     #[error("Expected stereo main input and output")]
     Layout,
     #[error("Invalid sample rate or block size")]
@@ -55,7 +59,7 @@ fn check(code: i32, operation: &'static str) -> Result<()> {
     if code == kResultOk {
         Ok(())
     } else {
-        Err(Vst3Error::Call(operation))
+        Err(Vst3Error::Status { operation, code })
     }
 }
 
@@ -243,11 +247,29 @@ pub struct Vst3Editor {
     path: PathBuf,
     id: String,
     target: Arc<edits::Edits>,
+    #[cfg(windows)]
+    window: crate::window::WindowSlot,
 }
 impl Vst3Editor {
+    pub fn focus(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.window.focus()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub fn set_owner(&self, owner: Option<isize>) {
+        #[cfg(windows)]
+        self.window.set_owner(owner);
+        #[cfg(not(windows))]
+        let _ = owner;
+    }
+
     #[cfg(windows)]
     pub fn run(self, initial: Option<Vst3State>, rate: u32, max: usize) -> Result<Vst3State> {
-        self.run_with_close(initial, rate, max, None)
+        self.run_with_owner(initial, rate, max, None, None)
     }
 
     #[cfg(windows)]
@@ -256,6 +278,18 @@ impl Vst3Editor {
         initial: Option<Vst3State>,
         rate: u32,
         max: usize,
+        close: Option<Arc<AtomicBool>>,
+    ) -> Result<Vst3State> {
+        self.run_with_owner(initial, rate, max, None, close)
+    }
+
+    #[cfg(windows)]
+    pub fn run_with_owner(
+        self,
+        initial: Option<Vst3State>,
+        rate: u32,
+        max: usize,
+        owner: Option<isize>,
         close: Option<Arc<AtomicBool>>,
     ) -> Result<Vst3State> {
         control(move |state| {
@@ -270,7 +304,11 @@ impl Vst3Editor {
                 rate,
                 max,
                 Some(self.feed.open()?),
-                close.as_deref(),
+                EditorOptions {
+                    owner,
+                    window: Some(&self.window),
+                    close: close.as_deref(),
+                },
                 || {
                     // Monitor may retire or prepare processors while the view is modal.
                     if let Ok(job) = state.jobs.try_recv() {
@@ -335,6 +373,8 @@ impl Vst3Plugin {
             path: self.info.path.clone(),
             id: self.info.id.clone(),
             target: Arc::clone(&self.target),
+            #[cfg(windows)]
+            window: crate::window::WindowSlot::default(),
         }
     }
     fn with_instance<T: Send + 'static>(
@@ -360,7 +400,14 @@ impl Vst3Plugin {
                 {
                     let mut editor = i.editor_copy(&id, state)?;
                     let (ins, outs, _) = editor.prepare(rate, max)?;
-                    editor.open_editor((ins, outs), rate, max, None, None, || {})?;
+                    editor.open_editor(
+                        (ins, outs),
+                        rate,
+                        max,
+                        None,
+                        EditorOptions::default(),
+                        || {},
+                    )?;
                     i.set_state(editor.get_state()?)?;
                     return Ok(true);
                 }
@@ -372,7 +419,9 @@ impl Vst3Plugin {
             self.try_prepare(rate, max)?;
             let buffers = self.buffers.as_ref().ok_or(Vst3Error::Missing)?;
             let buses = (buffers.inputs.len(), buffers.outputs.len());
-            self.with_instance(move |i| i.open_editor(buses, rate, max, None, None, || {}))
+            self.with_instance(move |i| {
+                i.open_editor(buses, rate, max, None, EditorOptions::default(), || {})
+            })
         }
         #[cfg(not(windows))]
         Err(Vst3Error::Call("editor requires Windows"))
